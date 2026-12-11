@@ -25,10 +25,12 @@ import (
 )
 
 func main() {
+	// 全仓库只有这一个版本来源：git tag → -X main.version。
+	config.Version = version
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "version", "-version", "--version":
-			fmt.Println(config.Version)
+			fmt.Println(version)
 			return
 		case "token":
 			os.Args = append(os.Args[:1], os.Args[2:]...)
@@ -123,6 +125,7 @@ func run(cfg config.Config) {
 	}
 	go func() {
 		log.Info("chuanyan started",
+			"version", version,
 			"listen", cfg.Listen,
 			"base_url", cfg.BaseURL,
 			"data_dir", cfg.DataDir,

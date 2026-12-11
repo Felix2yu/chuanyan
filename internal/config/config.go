@@ -12,7 +12,9 @@ import (
 
 var durationWithUnitsRegex = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hours?|d|days?)$`)
 
-const Version = "0.1.0"
+// Version 是运行版本号。它只能由 main 包在启动时用 -X 注入的值覆盖，
+// 不要在其它地方赋值——版本号唯一来源是 git tag（见 docs/release.md）。
+var Version = "dev"
 
 type Config struct {
 	Listen              string

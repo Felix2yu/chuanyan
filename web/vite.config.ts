@@ -5,7 +5,10 @@ export default defineConfig({
   base: "./",
   plugins: [react()],
   build: {
-    outDir: "../internal/web/dist",
+    // 产物落 web/dist，由 scripts/build.sh（或 CI 的 frontend-stage-command）
+    // 搬到 internal/web/dist 供 go:embed。不要直接写 embed 位：
+    // emptyOutDir 会连 tracked 的 .gitkeep 一起删，空目录随即让 go build 失败。
+    outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
   },
