@@ -48,7 +48,8 @@ v1.0.0 是首个正式版本，包含完整的发布/订阅兼容面、管理 AP
 ### 规则与投递
 
 - 按来源主题、最低优先级、必需标签匹配，动作支持 Webhook 与主题转发。
-- Webhook 自定义请求头使用 AES-256-GCM 加密存储，API 只返回掩码；规则可启停、测试匹配与测试目标。
+- Webhook 自定义请求头与 HMAC 签名密钥使用 AES-256-GCM 加密存储，API 不回显密钥；规则可启停、测试匹配与测试目标。
+- 出站签名按 `HMAC-SHA256(secret, timestamp+"."+body)` 计算，经 `X-Chuanyan-Timestamp` 与 `X-Chuanyan-Signature` 传递；接收端验签约定见 README。
 - 投递状态机 `pending / retry / success / dead`，超时、指数退避、最大尝试次数、人工重试与重启恢复。
 - 桥接深度最多 8，已执行规则路径不重复，避免规则环路。
 

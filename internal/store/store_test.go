@@ -19,8 +19,8 @@ func TestOpenMigratesIdempotently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取版本失败: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("SchemaVersion = %d，期望 2", version)
+	if version != 3 {
+		t.Fatalf("SchemaVersion = %d，期望 3", version)
 	}
 	if err := first.Close(); err != nil {
 		t.Fatalf("关闭失败: %v", err)

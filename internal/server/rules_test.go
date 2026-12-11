@@ -177,3 +177,90 @@ func TestRuleTestTargetWebhook(t *testing.T) {
 		t.Fatal("Webhook 未收到测试负载")
 	}
 }
+
+func TestRuleSigningSecretEncryptedAndNeverReturned(t *testing.T) {
+	handler, st := newAuthHandler(t)
+	cookie := login(t, handler)
+	secret := "a-signing-secret-with-32-chars!!"
+
+	created := createRule(t, handler, cookie, `{
+		"name":"signed",
+		"source_pattern":"alerts",
+		"action_type":"webhook",
+		"webhook_url":"https://example.com/hook",
+		"signing_secret":"`+secret+`"
+	}`)
+	if !created.SigningConfigured {
+		t.Fatal("应标记已配置签名密钥")
+	}
+	recorder, env := doJSON(t, handler, http.MethodGet, "/api/v1/rules/"+itoa(created.ID), "", cookie, "")
+	var fetched ruleView
+	decodeData(t, recorder, env, &fetched)
+	if strings.Contains(string(recorder.Body.Bytes()), secret) {
+		t.Fatal("API 响应泄露了签名密钥")
+	}
+
+	var raw string
+	if err := st.DB().QueryRow(`SELECT signing_secret_enc FROM rules WHERE id = ?`, created.ID).Scan(&raw); err != nil {
+		t.Fatalf("读取签名密钥密文失败: %v", err)
+	}
+	if strings.Contains(raw, secret) {
+		t.Fatalf("数据库保存了明文签名密钥: %s", raw)
+	}
+
+	// 未携带 signing_secret 应保留原密钥。
+	recorder, env = doJSON(t, handler, http.MethodPut, "/api/v1/rules/"+itoa(created.ID), `{
+		"name":"signed",
+		"source_pattern":"alerts",
+		"action_type":"webhook",
+		"webhook_url":"https://example.com/hook"
+	}`, cookie, "")
+	var retained ruleView
+	decodeData(t, recorder, env, &retained)
+	if !retained.SigningConfigured {
+		t.Fatal("更新后签名密钥应保留")
+	}
+
+	// 空串应清除。
+	recorder, env = doJSON(t, handler, http.MethodPut, "/api/v1/rules/"+itoa(created.ID), `{
+		"name":"signed",
+		"source_pattern":"alerts",
+		"action_type":"webhook",
+		"webhook_url":"https://example.com/hook",
+		"signing_secret":""
+	}`, cookie, "")
+	var cleared ruleView
+	decodeData(t, recorder, env, &cleared)
+	if cleared.SigningConfigured {
+		t.Fatal("空串应清除签名密钥")
+	}
+
+	// 过短密钥必须被拒绝。
+	recorder, _ = doJSON(t, handler, http.MethodPut, "/api/v1/rules/"+itoa(created.ID), `{
+		"name":"signed",
+		"source_pattern":"alerts",
+		"action_type":"webhook",
+		"webhook_url":"https://example.com/hook",
+		"signing_secret":"short"
+	}`, cookie, "")
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("过短密钥状态码 = %d，期望 400", recorder.Code)
+	}
+}
+
+func TestRuleReservedSignatureHeadersRejected(t *testing.T) {
+	handler, _ := newAuthHandler(t)
+	cookie := login(t, handler)
+	for _, header := range []string{"X-Chuanyan-Signature", "X-Chuanyan-Timestamp"} {
+		recorder, _ := doJSON(t, handler, http.MethodPost, "/api/v1/rules", `{
+			"name":"reserved",
+			"source_pattern":"alerts",
+			"action_type":"webhook",
+			"webhook_url":"https://example.com/hook",
+			"headers":{"`+header+`":"spoofed"}
+		}`, cookie, "")
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("保留头 %s 未被拒绝: %d", header, recorder.Code)
+		}
+	}
+}

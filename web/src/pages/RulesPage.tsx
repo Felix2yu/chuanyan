@@ -51,6 +51,9 @@ interface RuleForm {
   headerRows: HeaderRow[];
   headersBaseline: string;
   clearHeaders: boolean;
+  signingSecret: string;
+  clearSigningSecret: boolean;
+  signingConfigured: boolean;
 }
 
 function formFromRule(rule: Rule): RuleForm {
@@ -74,6 +77,9 @@ function formFromRule(rule: Rule): RuleForm {
     headerRows: rows,
     headersBaseline: JSON.stringify(rows.map((row) => [row.name, row.value])),
     clearHeaders: false,
+    signingSecret: "",
+    clearSigningSecret: false,
+    signingConfigured: rule.signing_configured,
   };
 }
 
@@ -90,6 +96,9 @@ function emptyForm(sourcePattern = "*"): RuleForm {  return {
     headerRows: [],
     headersBaseline: "[]",
     clearHeaders: false,
+    signingSecret: "",
+    clearSigningSecret: false,
+    signingConfigured: false,
   };
 }
 
@@ -211,6 +220,14 @@ export function RulesPage() {
     }
 
     if (source.actionType === "webhook") {
+      const secret = source.signingSecret.trim();
+      if (source.clearSigningSecret) {
+        payload.signing_secret = "";
+      } else if (secret) {
+        payload.signing_secret = secret;
+      } else {
+        payload.signing_secret = null;
+      }
       const dirty =
         source.clearHeaders ||
         JSON.stringify(source.headerRows.map((row) => [row.name, row.value])) !== source.headersBaseline;
@@ -691,6 +708,34 @@ export function RulesPage() {
                   </label>
                 )}
                 {headersDirty && <span className="field-hint">保存时会替换请求头集合。</span>}
+              </div>
+
+              <div className="field">
+                <span className="field-label">出站签名密钥（HMAC-SHA256）</span>
+                <input
+                  className="input"
+                  type="text"
+                  value={form.signingSecret}
+                  placeholder={form.signingConfigured ? "留空保持原密钥，输入则替换" : "16-256 个字符，留空则不签名"}
+                  aria-label="出站签名密钥"
+                  onChange={(event) => patchForm({ signingSecret: event.target.value, clearSigningSecret: false })}
+                />
+                <span className="field-hint">
+                  设置后 Webhook 请求会附带 X-Chuanyan-Timestamp 与 X-Chuanyan-Signature；
+                  密钥加密存储，不会回显。
+                </span>
+                {form.signingConfigured && (
+                  <label className="checkbox-field">
+                    <input
+                      type="checkbox"
+                      checked={form.clearSigningSecret}
+                      onChange={(event) =>
+                        patchForm({ clearSigningSecret: event.target.checked, signingSecret: "" })
+                      }
+                    />
+                    保存时清除签名密钥（停止签名）
+                  </label>
+                )}
               </div>
             </>
           )}

@@ -160,6 +160,7 @@ export interface Rule {
   method?: string;
   headers_configured: boolean;
   headers?: Record<string, string>;
+  signing_configured: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -176,6 +177,8 @@ export interface RulePayload {
   method?: string;
   /** null 表示保持现有请求头；空对象表示清空。 */
   headers?: Record<string, string> | null;
+  /** null 表示保持现有签名密钥；空串表示清除；非空串表示设置新密钥。 */
+  signing_secret?: string | null;
 }
 
 export type RuleTestMatch = {

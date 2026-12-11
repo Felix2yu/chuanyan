@@ -40,15 +40,35 @@ $CHUANYAN_DATA_DIR/
 ├── chuanyan.db        # SQLite（WAL 模式）数据库
 ├── chuanyan.db-wal    # 运行中可能存在，备份时需一并处理
 ├── chuanyan.db-shm
-├── secret.key         # 规则敏感请求头加密密钥，丢失将无法解密已保存的头
+├── secret.key         # 规则敏感请求头与签名密钥的加密密钥，丢失将无法解密
 └── attachments/       # 本地附件原始文件
 ```
 
 - 在线一致性备份（推荐）：`./bin/chuanyan backup > backup.zip`。stdout 只输出 zip 数据，进度与错误走 stderr；容器内用 `docker exec chuanyan /usr/local/bin/chuanyan backup > backup.zip`。导出内容包含 `chuanyan.db`（`VACUUM INTO` 事务一致快照）、`secret.key` 与 `attachments/`；数据库不存在时报错且不创建空库。
 - 停机一致性备份：停止进程后复制整个数据目录。
 - 手工在线备份：先执行 `sqlite3 chuanyan.db ".backup 'backup.db'"`，再复制 `secret.key` 与 `attachments/`；恢复时替换数据库并删除旧的 `-wal`/`-shm`。
-- 丢失 `secret.key` 会导致已保存的 Webhook 敏感头无法解密；丢失 `attachments/` 会导致附件记录存在但下载 404。
+- 丢失 `secret.key` 会导致已保存的 Webhook 敏感头与 HMAC 签名密钥无法解密；丢失 `attachments/` 会导致附件记录存在但下载 404。
 - 重启恢复：SQLite 与附件先落盘再广播，正常停机或异常重启后均以数据库为准；待投递任务会从 `deliveries` 恢复。
+
+## 出站 Webhook 签名（接收端约定）
+
+规则配置签名密钥后，每次 Webhook 请求都会附带以下两个请求头，用于接收端验证来源与完整性：
+
+| 请求头 | 值 |
+|---|---|
+| `X-Chuanyan-Timestamp` | 投递时刻的 Unix 秒（十进制整数） |
+| `X-Chuanyan-Signature` | `sha256=<64 位小写十六进制摘要>` |
+
+签名算法：`HMAC-SHA256(key, timestamp + "." + body)`，其中 `key` 是规则配置的 UTF-8 签名密钥原文，`body` 是**实际发送的 JSON 原始字节**；GET/DELETE 请求不发送 body，签名载荷为空串。自定义请求头不能覆盖这两个保留头。
+
+接收端验签步骤：
+
+1. 读取两个请求头，缺失或格式不符（`sha256=` 前缀、64 位十六进制、整数时间戳）直接拒绝。
+2. 校验时间戳与本机时间偏差，推荐上限 5 分钟（对应 `DefaultClockSkew`），超出即拒绝，防止重放。
+3. 用同一密钥对收到的原始 body 重算 HMAC，必须用恒定时间比较（如 Go `hmac.Equal`）；不一致即拒绝。
+4. 密钥不在 API 响应中回显，只返回 `signing_configured` 标志。密钥更新对新投递立即生效；接收端如需平滑轮换，应在过渡期同时接受新旧两个密钥。
+
+Go 接收端可直接使用 `github.com/Felix2yu/chuanyan/internal/bridge.VerifyWebhookSignature(secret, signature, timestamp, body, time.Now(), 0)`；其他语言的等价实现只需按上述规范串计算。未配置签名密钥的规则不发送这两个请求头；密钥解密失败时投递失败关闭，不会发送未签名请求。
 
 ## 本机应用发现
 

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -546,7 +547,10 @@ func (e *Engine) postWebhook(ctx context.Context, j job) deliveryResult {
 		method = http.MethodPost
 	}
 	var reader io.Reader
-	if method != http.MethodGet && method != http.MethodDelete {
+	signedBody := body
+	if method == http.MethodGet || method == http.MethodDelete {
+		signedBody = nil
+	} else {
 		reader = bytes.NewReader(body)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, j.rule.WebhookURL, reader)
@@ -561,6 +565,15 @@ func (e *Engine) postWebhook(ctx context.Context, j job) deliveryResult {
 	for key, value := range headers {
 		request.Header.Set(key, value)
 	}
+	if j.rule.HasSigningSecret {
+		secretValue, err := e.ruleSigningSecret(ctx, j.rule.ID)
+		if err != nil {
+			return deliveryResult{summary: err.Error()}
+		}
+		timestamp := e.now().Unix()
+		request.Header.Set(TimestampHeader, strconv.FormatInt(timestamp, 10))
+		request.Header.Set(SignatureHeader, signBody(secretValue, timestamp, signedBody))
+	}
 	response, err := e.client.Do(request)
 	if err != nil {
 		return deliveryResult{summary: networkErrorSummary(err)}
@@ -572,6 +585,25 @@ func (e *Engine) postWebhook(ctx context.Context, j job) deliveryResult {
 	}
 	summary := fmt.Sprintf("HTTP %d: %s", response.StatusCode, string(responseBody))
 	return deliveryResult{statusCode: response.StatusCode, summary: summarize(summary, errorSummaryLimit)}
+}
+
+// ruleSigningSecret 解密规则的 HMAC 密钥；失败时中止投递而不发送未签名请求。
+func (e *Engine) ruleSigningSecret(ctx context.Context, ruleID int64) (string, error) {
+	if e.cipher == nil {
+		return "", errors.New("当前实例未启用签名密钥加密")
+	}
+	encoded, err := e.store.RuleSigningSecretEnc(ctx, ruleID)
+	if err != nil {
+		return "", errors.New("读取规则签名密钥失败")
+	}
+	if encoded == "" {
+		return "", errors.New("规则签名密钥缺失")
+	}
+	plaintext, err := e.cipher.Decrypt(encoded)
+	if err != nil {
+		return "", errors.New("解密规则签名密钥失败")
+	}
+	return plaintext, nil
 }
 
 // ruleHeaders 解密自定义请求头；失败时不回退到明文。

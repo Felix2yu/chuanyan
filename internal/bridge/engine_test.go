@@ -515,3 +515,150 @@ func TestEncryptedHeadersAreDecryptedAndNeverStoredInPlaintext(t *testing.T) {
 		t.Fatalf("数据库保存了明文请求头: %q", raw)
 	}
 }
+
+type capturedRequest struct {
+	header http.Header
+	body   []byte
+}
+
+func TestWebhookHMACSignatureEndToEnd(t *testing.T) {
+	received := make(chan capturedRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received <- capturedRequest{header: r.Header.Clone(), body: body}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	f := newFixture(t)
+	f.start(t, f.engine)
+	secret := "signing-secret-with-32-characters"
+	encrypted, err := f.cipher.Encrypt(secret)
+	if err != nil {
+		t.Fatalf("加密签名密钥失败: %v", err)
+	}
+	input := webhookRule(server.URL)
+	input.SigningSecretEnc = &encrypted
+	rule := f.createRule(t, input)
+	msg := publishAlert(t, f)
+	waitForDelivery(t, f.st, msg.ID, func(d store.Delivery) bool { return d.Status == "success" })
+
+	select {
+	case got := <-received:
+		ts := got.header.Get(TimestampHeader)
+		sig := got.header.Get(SignatureHeader)
+		if err := VerifyWebhookSignature(secret, sig, ts, got.body, time.Now(), 0); err != nil {
+			t.Fatalf("接收端验签失败: %v; ts=%s sig=%s", err, ts, sig)
+		}
+		if err := VerifyWebhookSignature("wrong-secret-with-32-characters!", sig, ts, got.body, time.Now(), 0); err == nil {
+			t.Fatal("错误密钥竟然验签通过")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Webhook 未收到请求")
+	}
+
+	var raw string
+	if err := f.st.DB().QueryRow(`SELECT signing_secret_enc FROM rules WHERE id = ?`, rule.ID).Scan(&raw); err != nil {
+		t.Fatalf("读取签名密钥密文失败: %v", err)
+	}
+	if strings.Contains(raw, secret) {
+		t.Fatalf("数据库保存了明文签名密钥: %q", raw)
+	}
+	if !f.mustGetRule(t, rule.ID).HasSigningSecret {
+		t.Fatal("规则未标记已配置签名密钥")
+	}
+}
+
+func (f *fixture) mustGetRule(t *testing.T, id int64) store.Rule {
+	t.Helper()
+	rule, err := f.st.GetRule(context.Background(), id)
+	if err != nil {
+		t.Fatalf("读取规则失败: %v", err)
+	}
+	return *rule
+}
+
+func TestWebhookWithoutSecretSendsNoSignatureHeaders(t *testing.T) {
+	received := make(chan http.Header, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	f := newFixture(t)
+	f.start(t, f.engine)
+	f.createRule(t, webhookRule(server.URL))
+	msg := publishAlert(t, f)
+	waitForDelivery(t, f.st, msg.ID, func(d store.Delivery) bool { return d.Status == "success" })
+
+	select {
+	case headers := <-received:
+		if headers.Get(SignatureHeader) != "" || headers.Get(TimestampHeader) != "" {
+			t.Fatalf("未配置密钥却发送了签名头: %v", headers)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Webhook 未收到请求")
+	}
+}
+
+func TestWebhookSignatureCoversOnlySentBody(t *testing.T) {
+	received := make(chan capturedRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received <- capturedRequest{header: r.Header.Clone(), body: body}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	f := newFixture(t)
+	f.start(t, f.engine)
+	secret := "get-method-signing-secret-key!"
+	encrypted, err := f.cipher.Encrypt(secret)
+	if err != nil {
+		t.Fatalf("加密签名密钥失败: %v", err)
+	}
+	input := webhookRule(server.URL)
+	input.Method = http.MethodGet
+	input.SigningSecretEnc = &encrypted
+	f.createRule(t, input)
+	msg := publishAlert(t, f)
+	waitForDelivery(t, f.st, msg.ID, func(d store.Delivery) bool { return d.Status == "success" })
+
+	select {
+	case got := <-received:
+		if len(got.body) != 0 {
+			t.Fatalf("GET 请求不应携带 body: %q", got.body)
+		}
+		if err := VerifyWebhookSignature(secret, got.header.Get(SignatureHeader), got.header.Get(TimestampHeader), nil, time.Now(), 0); err != nil {
+			t.Fatalf("GET 空 body 验签失败: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Webhook 未收到请求")
+	}
+}
+
+func TestWebhookWithMissingSecretFailsClosed(t *testing.T) {
+	called := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	f := newFixture(t)
+	f.createRule(t, webhookRule(server.URL))
+	if _, err := f.st.DB().Exec(`UPDATE rules SET signing_secret_enc = ? WHERE id = 1`, "not-a-valid-ciphertext"); err != nil {
+		t.Fatalf("写入损坏密文失败: %v", err)
+	}
+	// 直接调用投递路径，避免 worker 重试造成噪声。
+	result := f.engine.deliver(context.Background(), job{rule: f.mustGetRule(t, 1)})
+	if result.success || !strings.Contains(result.summary, "解密规则签名密钥失败") {
+		t.Fatalf("损坏密钥未失败关闭: %+v", result)
+	}
+	select {
+	case <-called:
+		t.Fatal("密钥损坏时不应发出请求")
+	default:
+	}
+}

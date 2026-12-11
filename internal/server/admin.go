@@ -110,6 +110,7 @@ type ruleView struct {
 	Method            string            `json:"method,omitempty"`
 	HeadersConfigured bool              `json:"headers_configured"`
 	Headers           map[string]string `json:"headers,omitempty"`
+	SigningConfigured bool              `json:"signing_configured"`
 	CreatedAt         int64             `json:"created_at"`
 	UpdatedAt         int64             `json:"updated_at"`
 }
@@ -202,6 +203,7 @@ func toRuleView(rule store.Rule) ruleView {
 		WebhookURL:        rule.WebhookURL,
 		Method:            rule.Method,
 		HeadersConfigured: rule.HasHeaders,
+		SigningConfigured: rule.HasSigningSecret,
 		CreatedAt:         rule.CreatedAt,
 		UpdatedAt:         rule.UpdatedAt,
 	}
@@ -666,6 +668,8 @@ type ruleRequest struct {
 	WebhookURL    string             `json:"webhook_url"`
 	Method        string             `json:"method"`
 	Headers       *map[string]string `json:"headers"`
+	// SigningSecret 为 nil 表示更新时保持不变，空串表示清除。
+	SigningSecret *string `json:"signing_secret"`
 }
 
 var ruleMethods = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
@@ -727,13 +731,15 @@ func parseRuleRequest(request ruleRequest) (store.RuleInput, error) {
 var (
 	ruleHeaderNamePattern = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+\-.^_` + "`" + `|~]+$`)
 	reservedRuleHeaders   = map[string]bool{
-		"host":              true,
-		"content-length":    true,
-		"transfer-encoding": true,
-		"connection":        true,
-		"content-type":      true,
-		"user-agent":        true,
-		"idempotency-key":   true,
+		"host":                 true,
+		"content-length":       true,
+		"transfer-encoding":    true,
+		"connection":           true,
+		"content-type":         true,
+		"user-agent":           true,
+		"idempotency-key":      true,
+		"x-chuanyan-timestamp": true,
+		"x-chuanyan-signature": true,
 	}
 )
 
@@ -756,7 +762,21 @@ func validateRuleHeaders(headers map[string]string) error {
 	return nil
 }
 
-// ruleInput 在基础校验之后把请求头加密写入存储字段。
+// validateSigningSecret 校验 HMAC 密钥长度与字符，防止空密钥与不可见控制字符。
+func validateSigningSecret(secret string) error {
+	length := utf8.RuneCountInString(secret)
+	if length < 16 || length > 256 {
+		return errors.New("签名密钥长度需在 16-256 个字符之间")
+	}
+	if !utf8.ValidString(secret) || strings.ContainsFunc(secret, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) {
+		return errors.New("签名密钥不能包含控制字符")
+	}
+	return nil
+}
+
+// ruleInput 在基础校验之后把请求头与签名密钥加密写入存储字段。
 func (s *Server) ruleInput(request ruleRequest) (store.RuleInput, error) {
 	input, err := parseRuleRequest(request)
 	if err != nil {
@@ -766,9 +786,29 @@ func (s *Server) ruleInput(request ruleRequest) (store.RuleInput, error) {
 		if request.Headers != nil && len(*request.Headers) > 0 {
 			return input, errors.New("主题转发不支持自定义请求头")
 		}
+		if request.SigningSecret != nil && *request.SigningSecret != "" {
+			return input, errors.New("主题转发不支持签名密钥")
+		}
 		empty := ""
 		input.HeadersEnc = &empty
+		input.SigningSecretEnc = &empty
 		return input, nil
+	}
+	if request.SigningSecret != nil && *request.SigningSecret != "" {
+		if err := validateSigningSecret(*request.SigningSecret); err != nil {
+			return input, err
+		}
+		if s.cipher == nil {
+			return input, errors.New("当前实例未启用签名密钥加密")
+		}
+		encrypted, err := s.cipher.Encrypt(*request.SigningSecret)
+		if err != nil {
+			return input, errors.New("加密签名密钥失败")
+		}
+		input.SigningSecretEnc = &encrypted
+	} else if request.SigningSecret != nil {
+		empty := ""
+		input.SigningSecretEnc = &empty
 	}
 	if request.Headers == nil {
 		return input, nil
