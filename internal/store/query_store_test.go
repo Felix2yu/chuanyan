@@ -1,0 +1,363 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Felix2yu/chuanyan/internal/model"
+)
+
+func publishFilterMessage(t *testing.T, st *Store, id, topic, title, body string, priority int, tags []string) {
+	t.Helper()
+	now := time.Now().Unix()
+	record := MessageRecord{
+		ID:         id,
+		Topic:      topic,
+		SequenceID: id,
+		Event:      model.EventMessage,
+		Time:       now,
+		Title:      title,
+		Body:       body,
+		Priority:   priority,
+		Tags:       tags,
+	}
+	if err := st.PublishMessage(context.Background(), record); err != nil {
+		t.Fatalf("发布测试消息失败: %v", err)
+	}
+}
+
+func messageIDs(items []MessageListItem) []string {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.Message.ID)
+	}
+	return ids
+}
+
+func TestQueryMessagesFiltersAndPagination(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	publishFilterMessage(t, st, "msgA1", "alerts", "数据库备份失败", "check disk", 5, []string{"warning", "db"})
+	publishFilterMessage(t, st, "msgA2", "alerts", "部署完成", "release ok", 4, []string{"info"})
+	publishFilterMessage(t, st, "msgA3", "alerts", "磁盘使用率", "warning disk", 4, []string{"warning"})
+	publishFilterMessage(t, st, "msgB1", "build", "构建失败", "warning compile", 4, []string{"warning"})
+
+	priority := 4
+	page, err := st.QueryMessages(ctx, MessageFilter{Topic: "alerts", Tag: "warning", Priority: &priority})
+	if err != nil {
+		t.Fatalf("组合筛选失败: %v", err)
+	}
+	if ids := messageIDs(page.Items); len(ids) != 1 || ids[0] != "msgA3" {
+		t.Fatalf("组合筛选结果 = %v，期望 [msgA3]", ids)
+	}
+
+	page, err = st.QueryMessages(ctx, MessageFilter{Query: "disk"})
+	if err != nil {
+		t.Fatalf("关键词搜索失败: %v", err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("关键词搜索结果 = %v，期望 2 条", messageIDs(page.Items))
+	}
+
+	if _, err := st.ReadMessage(ctx, "alerts", "msgA1", true, time.Now().Unix(), 0); err != nil {
+		t.Fatalf("标记已读失败: %v", err)
+	}
+	if err := st.SetPinned(ctx, "alerts", "msgA3", true, time.Now().Unix(), 0); err != nil {
+		t.Fatalf("设置钉住失败: %v", err)
+	}
+
+	page, err = st.QueryMessages(ctx, MessageFilter{Status: "read"})
+	if err != nil {
+		t.Fatalf("已读筛选失败: %v", err)
+	}
+	if ids := messageIDs(page.Items); len(ids) != 1 || ids[0] != "msgA1" {
+		t.Fatalf("已读筛选结果 = %v，期望 [msgA1]", ids)
+	}
+	pinned := true
+	page, err = st.QueryMessages(ctx, MessageFilter{Pinned: &pinned})
+	if err != nil {
+		t.Fatalf("钉住筛选失败: %v", err)
+	}
+	if ids := messageIDs(page.Items); len(ids) != 1 || ids[0] != "msgA3" {
+		t.Fatalf("钉住筛选结果 = %v，期望 [msgA3]", ids)
+	}
+
+	seen := map[string]bool{}
+	var cursor int64
+	for {
+		page, err := st.QueryMessages(ctx, MessageFilter{Limit: 3, Cursor: cursor})
+		if err != nil {
+			t.Fatalf("游标分页失败: %v", err)
+		}
+		if len(page.Items) == 0 {
+			break
+		}
+		for _, item := range page.Items {
+			if seen[item.Message.ID] {
+				t.Fatalf("分页重复返回消息 %s", item.Message.ID)
+			}
+			seen[item.Message.ID] = true
+		}
+		if page.NextCursor == 0 {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if len(seen) != 4 {
+		t.Fatalf("分页共返回 %d 条，期望 4 条", len(seen))
+	}
+}
+
+func TestOverviewAndTopicSummary(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	publishFilterMessage(t, st, "msgC1", "alerts", "标题", "正文", 3, nil)
+	publishFilterMessage(t, st, "msgC2", "alerts", "标题2", "正文2", 3, nil)
+	publishFilterMessage(t, st, "msgC3", "build", "构建", "失败", 5, []string{"ci"})
+
+	now := time.Now().Unix()
+	attachRecord := MessageRecord{
+		ID:         "msgC4",
+		Topic:      "alerts",
+		SequenceID: "msgC4",
+		Event:      model.EventMessage,
+		Time:       now,
+		Body:       "附件消息",
+		Priority:   3,
+		Attachment: &model.Attachment{Name: "a.txt", Type: "text/plain", Size: 5, URL: "https://example.com/a.txt"},
+		File: &AttachmentRecord{
+			MessageID:  "msgC4",
+			StorageKey: "msgC4.txt",
+			Name:       "a.txt",
+			MIMEType:   "text/plain",
+			Size:       5,
+			SHA256:     "sha",
+			CreatedAt:  now,
+		},
+	}
+	if err := st.PublishMessage(ctx, attachRecord); err != nil {
+		t.Fatalf("发布带附件消息失败: %v", err)
+	}
+	if _, err := st.ReadMessage(ctx, "alerts", "msgC1", true, now, 0); err != nil {
+		t.Fatalf("标记已读失败: %v", err)
+	}
+
+	overview, err := st.Overview(ctx)
+	if err != nil {
+		t.Fatalf("统计概览失败: %v", err)
+	}
+	if overview.Topics != 2 || overview.Messages != 4 || overview.Unread != 3 || overview.Pinned != 0 {
+		t.Fatalf("概览消息统计异常: %+v", overview)
+	}
+	if overview.Attachments != 1 || overview.AttachmentBytes != 5 {
+		t.Fatalf("概览附件统计异常: %+v", overview)
+	}
+	if overview.Tokens != 0 || overview.Rules != 0 || overview.PendingDeliveries != 0 {
+		t.Fatalf("概览令牌/规则统计异常: %+v", overview)
+	}
+	if overview.LastMessageAt == nil {
+		t.Fatal("概览应包含最近消息时间")
+	}
+
+	topics, err := st.ListTopics(ctx, 0)
+	if err != nil {
+		t.Fatalf("查询主题列表失败: %v", err)
+	}
+	if len(topics) != 2 {
+		t.Fatalf("主题数量 = %d，期望 2", len(topics))
+	}
+	var alerts *TopicSummary
+	for i := range topics {
+		if topics[i].Name == "alerts" {
+			alerts = &topics[i]
+		}
+	}
+	if alerts == nil {
+		t.Fatal("主题列表缺少 alerts")
+	}
+	if alerts.MessageCount != 3 || alerts.UnreadCount != 2 || alerts.PinnedCount != 0 {
+		t.Fatalf("主题统计异常: %+v", alerts)
+	}
+
+	detail, err := st.MessageDetailByID(ctx, "msgC4", 0)
+	if err != nil {
+		t.Fatalf("查询消息详情失败: %v", err)
+	}
+	if detail.Message.Attachment == nil || detail.Message.Attachment.URL != "https://example.com/a.txt" {
+		t.Fatalf("详情附件异常: %+v", detail.Message.Attachment)
+	}
+	if detail.RetentionMode != model.RetentionInherit || detail.EffectiveRetention != 0 {
+		t.Fatalf("详情保留信息异常: %+v", detail)
+	}
+
+	topic, sequenceID, err := st.MessageTarget(ctx, "msgC4")
+	if err != nil || topic != "alerts" || sequenceID != "msgC4" {
+		t.Fatalf("解析消息目标失败: %s %s %v", topic, sequenceID, err)
+	}
+	if _, _, err := st.MessageTarget(ctx, "unknown"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未知消息应返回 ErrNotFound，得到 %v", err)
+	}
+}
+
+func TestUpdateTopicRecomputesExpiry(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	publishFilterMessage(t, st, "msgD1", "alerts", "标题", "正文", 3, nil)
+
+	display := "告警"
+	desc := "系统告警主题"
+	mode := model.RetentionDuration
+	seconds := int64(3600)
+	if err := st.UpdateTopic(ctx, "alerts", TopicUpdate{
+		DisplayName:      &display,
+		Description:      &desc,
+		RetentionMode:    &mode,
+		RetentionSeconds: &seconds,
+	}, time.Now().Unix(), 0); err != nil {
+		t.Fatalf("更新主题失败: %v", err)
+	}
+	topic, err := st.GetTopic(ctx, "alerts", 0)
+	if err != nil {
+		t.Fatalf("查询主题失败: %v", err)
+	}
+	if topic.DisplayName != "告警" || topic.Description != "系统告警主题" {
+		t.Fatalf("主题显示信息未更新: %+v", topic)
+	}
+	if topic.RetentionMode != model.RetentionDuration || topic.EffectiveSeconds != 3600 {
+		t.Fatalf("主题保留策略未更新: %+v", topic)
+	}
+	page, err := st.QueryMessages(ctx, MessageFilter{Topic: "alerts"})
+	if err != nil {
+		t.Fatalf("查询消息失败: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Message.Expires == 0 {
+		t.Fatalf("主题保留策略变更后消息应重新计算到期时间: %+v", page.Items)
+	}
+
+	badMode := "sometimes"
+	if err := st.UpdateTopic(ctx, "alerts", TopicUpdate{RetentionMode: &badMode}, time.Now().Unix(), 0); err == nil {
+		t.Fatal("非法保留模式应返回错误")
+	}
+	zero := int64(0)
+	if err := st.UpdateTopic(ctx, "alerts", TopicUpdate{RetentionMode: &mode, RetentionSeconds: &zero}, time.Now().Unix(), 0); err == nil {
+		t.Fatal("自定义保留时长为 0 应返回错误")
+	}
+	if err := st.UpdateTopic(ctx, "missing", TopicUpdate{DisplayName: &display}, time.Now().Unix(), 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未知主题应返回 ErrNotFound，得到 %v", err)
+	}
+}
+
+func TestRulesAndDeliveriesStore(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+
+	id, err := st.CreateRule(ctx, RuleInput{
+		Name:          "转发到运维",
+		Enabled:       true,
+		SourcePattern: "alerts*",
+		MinPriority:   4,
+		RequiredTags:  []string{"warning"},
+		ActionType:    "topic",
+		TargetTopic:   "ops",
+	}, now)
+	if err != nil {
+		t.Fatalf("创建规则失败: %v", err)
+	}
+	rule, err := st.GetRule(ctx, id)
+	if err != nil {
+		t.Fatalf("查询规则失败: %v", err)
+	}
+	if !rule.Enabled || rule.SourcePattern != "alerts*" || rule.TargetTopic != "ops" || rule.HasHeaders {
+		t.Fatalf("规则字段异常: %+v", rule)
+	}
+	if len(rule.RequiredTags) != 1 || rule.RequiredTags[0] != "warning" {
+		t.Fatalf("规则标签异常: %+v", rule.RequiredTags)
+	}
+
+	if err := st.UpdateRule(ctx, id, RuleInput{
+		Name:        "转发到 Webhook",
+		Enabled:     false,
+		ActionType:  "webhook",
+		WebhookURL:  "https://example.com/hook",
+		Method:      "POST",
+		MinPriority: 1,
+	}, now); err != nil {
+		t.Fatalf("更新规则失败: %v", err)
+	}
+	rule, err = st.GetRule(ctx, id)
+	if err != nil {
+		t.Fatalf("查询规则失败: %v", err)
+	}
+	if rule.Enabled || rule.ActionType != "webhook" || rule.WebhookURL != "https://example.com/hook" || rule.TargetTopic != "" {
+		t.Fatalf("规则更新异常: %+v", rule)
+	}
+
+	rules, err := st.ListRules(ctx)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("规则列表 = %v，err = %v", rules, err)
+	}
+
+	if _, err := st.DB().ExecContext(ctx, `
+		INSERT INTO deliveries (rule_id, message_id, status, attempts, max_attempts, last_error, created_at, updated_at)
+		VALUES (?, 'msgX', 'dead', 5, 5, 'timeout', ?, ?)`, id, now, now); err != nil {
+		t.Fatalf("写入投递记录失败: %v", err)
+	}
+	deliveries, err := st.ListDeliveries(ctx, DeliveryFilter{Status: "dead"})
+	if err != nil {
+		t.Fatalf("查询投递记录失败: %v", err)
+	}
+	if len(deliveries) != 1 || deliveries[0].RuleName != rule.Name || deliveries[0].LastError != "timeout" {
+		t.Fatalf("投递记录异常: %+v", deliveries)
+	}
+	if err := st.RetryDelivery(ctx, deliveries[0].ID, now); err != nil {
+		t.Fatalf("重置投递记录失败: %v", err)
+	}
+	deliveries, err = st.ListDeliveries(ctx, DeliveryFilter{Status: "pending"})
+	if err != nil || len(deliveries) != 1 || deliveries[0].Status != "pending" {
+		t.Fatalf("待投递记录异常: %+v，err = %v", deliveries, err)
+	}
+	if err := st.RetryDelivery(ctx, 9999, now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未知投递应返回 ErrNotFound，得到 %v", err)
+	}
+
+	if err := st.DeleteRule(ctx, id); err != nil {
+		t.Fatalf("删除规则失败: %v", err)
+	}
+	if _, err := st.GetRule(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删除后查询应返回 ErrNotFound，得到 %v", err)
+	}
+	if err := st.DeleteRule(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("重复删除应返回 ErrNotFound，得到 %v", err)
+	}
+}
+
+func TestQueryMessagesUsesProjectionIndex(t *testing.T) {
+	st := openTestStore(t)
+	rows, err := st.DB().Query(`EXPLAIN QUERY PLAN `+messageSelect+`
+		WHERE ms.deleted_at IS NULL AND m.event = ? ORDER BY m.seq DESC LIMIT ?`,
+		model.EventMessage, 10)
+	if err != nil {
+		t.Fatalf("查询执行计划失败: %v", err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("解析执行计划失败: %v", err)
+		}
+		plan.WriteString(detail)
+		plan.WriteString("\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("读取执行计划失败: %v", err)
+	}
+	if !strings.Contains(plan.String(), "idx_message_state_current") {
+		t.Fatalf("消息列表查询应使用投影索引，实际计划:\n%s", plan.String())
+	}
+}

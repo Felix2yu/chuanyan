@@ -1,0 +1,97 @@
+// 时间、体积与附件的展示辅助：保持列表紧凑，同时保留可读的绝对时间。
+
+const minute = 60;
+const hour = 60 * minute;
+const day = 24 * hour;
+
+function pad(value: number): string {
+  return value < 10 ? `0${value}` : String(value);
+}
+
+function toDate(unix: number): Date {
+  return new Date(unix * 1000);
+}
+
+export function formatClock(unix: number): string {
+  const date = toDate(unix);
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 完整时间，用于 title 提示与详情页。 */
+export function formatAbsolute(unix: number): string {
+  const date = toDate(unix);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** 相对时间：刚刚 / N 分钟前 / 今天 HH:mm / 昨天 HH:mm / MM-DD / YYYY-MM-DD。 */
+export function formatRelative(unix: number, now = Date.now()): string {
+  const seconds = Math.floor(now / 1000) - unix;
+  if (seconds < 45) return "刚刚";
+  if (seconds < hour) return `${Math.max(1, Math.floor(seconds / minute))} 分钟前`;
+  const date = toDate(unix);
+  const today = new Date(now);
+  const sameDay =
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate();
+  if (sameDay) return `今天 ${formatClock(unix)}`;
+  if (seconds < 2 * day) return `昨天 ${formatClock(unix)}`;
+  if (date.getFullYear() === today.getFullYear()) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 转为 “2 小时 / 3 天” 之类的可读时长。 */
+export function formatDuration(seconds: number): string {
+  if (seconds <= 0) return "不限";
+  if (seconds < minute) return `${seconds} 秒`;
+  if (seconds < hour) return `${Math.round(seconds / minute)} 分钟`;
+  if (seconds < day) return `${Math.round(seconds / hour)} 小时`;
+  return `${Math.round(seconds / day)} 天`;
+}
+
+export function formatBytes(bytes: number | undefined): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  const digits = value >= 100 || index === 0 ? 0 : 1;
+  return `${value.toFixed(digits)} ${units[index]}`;
+}
+
+export function formatNumber(value: number | undefined): string {
+  if (value === undefined || value === null) return "—";
+  return value.toLocaleString("zh-CN");
+}
+
+/** 附件可能带有发布时的绝对地址；同源部署时只取路径，避免反代下主机不一致。 */
+export function attachmentPath(url: string): string {
+  try {
+    const parsed = new URL(url, window.location.origin);
+    if (parsed.pathname.startsWith("/file/")) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+    if (parsed.origin === window.location.origin) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+export function isImageType(type: string | undefined): boolean {
+  return Boolean(type && type.toLowerCase().startsWith("image/"));
+}
+
+export function isMarkdownType(type: string | undefined): boolean {
+  if (!type) return false;
+  return type.toLowerCase().includes("markdown") || type.toLowerCase().includes("text/x-markdown");
+}

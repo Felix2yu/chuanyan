@@ -1,0 +1,42 @@
+# 传言容器编排：单服务 + 命名数据卷。
+# 首次启动前请设置 CHUANYAN_ADMIN_TOKEN；未设置时会在日志中生成一次性管理员令牌。
+services:
+  chuanyan:
+    build:
+      context: .
+      args:
+        VERSION: ${CHUANYAN_VERSION:-compose}
+        COMMIT: ${CHUANYAN_COMMIT:-unknown}
+        # 网络受限时可通过这两个变量切换到可用镜像源。
+        GOPROXY: ${CHUANYAN_GOPROXY:-https://proxy.golang.org,direct}
+        NPM_REGISTRY: ${CHUANYAN_NPM_REGISTRY:-https://registry.npmjs.org}
+    image: chuanyan:local
+    container_name: chuanyan
+    restart: unless-stopped
+    ports:
+      # 默认只绑定回环地址；需要局域网访问时改为 "8090:8090" 并自行加 TLS 反向代理。
+      - "127.0.0.1:8090:8090"
+    environment:
+      CHUANYAN_ADDR: 0.0.0.0:8090
+      CHUANYAN_DATA_DIR: /data
+      # 管理员令牌只在首次启动引导时使用，之后以数据库哈希为准。
+      CHUANYAN_ADMIN_TOKEN: ${CHUANYAN_ADMIN_TOKEN:-}
+      CHUANYAN_BASE_URL: ${CHUANYAN_BASE_URL:-}
+      CHUANYAN_RETENTION_SECONDS: ${CHUANYAN_RETENTION_SECONDS:-0}
+      CHUANYAN_MAX_MESSAGE_BYTES: ${CHUANYAN_MAX_MESSAGE_BYTES:-65536}
+      CHUANYAN_MAX_ATTACHMENT_BYTES: ${CHUANYAN_MAX_ATTACHMENT_BYTES:-15728640}
+      CHUANYAN_MAX_TOTAL_ATTACHMENT_BYTES: ${CHUANYAN_MAX_TOTAL_ATTACHMENT_BYTES:-0}
+      CHUANYAN_CLEANUP_INTERVAL: ${CHUANYAN_CLEANUP_INTERVAL:-15m}
+      CHUANYAN_HTTP_TIMEOUT: ${CHUANYAN_HTTP_TIMEOUT:-10s}
+    volumes:
+      # 卷内包含 chuanyan.db、attachments/ 与 secret.key，备份时三者缺一不可。
+      - chuanyan-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  chuanyan-data:

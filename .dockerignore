@@ -1,0 +1,16 @@
+.git
+.gitignore
+.screenshots
+.trae
+bin
+data
+interop
+web/node_modules
+web/dist
+internal/static/dist
+*.db
+*.db-shm
+*.db-wal
+*.key
+.env
+.DS_Store

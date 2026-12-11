@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="ember">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f1ede4" />
+    <meta
+      name="description"
+      content="传言：把分散在各个应用里的提醒，汇入同一处个人信号台。"
+    />
+    <title>传言 · 个人信号台</title>
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem("chuanyan.theme.mode") || "system";
+          var accent = localStorage.getItem("chuanyan.theme.accent") || "ember";
+          var systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var dark = mode === "dark" || (mode === "system" && systemDark);
+          var root = document.documentElement;
+          root.dataset.theme = dark ? "dark" : "light";
+          root.dataset.accent = accent;
+          root.style.colorScheme = dark ? "dark" : "light";
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#101216" : "#f1ede4");
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
