@@ -1,0 +1,47 @@
+# 「传言」单机部署：直接拉取 CI 构建好的镜像，不在服务器上本地构建。
+#
+# 用法：
+#   docker compose pull && docker compose up -d
+#   浏览器打开 http://<服务器地址>:8787
+#
+# 首次启动会在 ./data/token 生成管理令牌：
+#   cat data/token        # 或用 docker compose exec chuanyan /app/chuanyan token
+#
+# 镜像由 GitHub Actions 在推送到 main 后构建并发布到 GHCR，amd64 / arm64 已合成
+# 多架构 manifest，服务器是什么架构都拉同一个 tag；公开仓库的镜像可匿名拉取。
+#
+# 数据放在具名卷里而不是绑定挂载：具名卷由 Docker 按容器内用户归属初始化，天然无权限问题。
+# 若确实想绑定挂载到宿主目录（如 ./data:/app/data），无需手动 chown —— 只要在下方 environment
+# 里设 PUID / PGID 为宿主目录的属主 uid/gid，基镜的降权入口会自动把 /app/data chown 到该身份，
+# 从而让 SQLite（WAL 模式，需对 /app/data 可写）正常写入。不设置时默认 1000:1000。
+
+services:
+  chuanyan:
+    image: ghcr.io/felix2yu/chuanyan:${CHUANYAN_TAG:-latest}
+    container_name: chuanyan
+    restart: unless-stopped
+
+    ports:
+      # 默认只监听所有网卡的 8787。若前面已有反向代理，改成 "127.0.0.1:8787:8787" 更稳妥。
+      - "8787:8787"
+
+    environment:
+      # 附件链接与 Apprise 示例都用它拼绝对地址，务必写成浏览器/客户端可达的地址。
+      CHUANYAN_BASE_URL: ${CHUANYAN_BASE_URL:-http://localhost:8787}
+      # 未设置的保留策略（秒或时长串）与清理周期
+      CHUANYAN_RETENTION: ${CHUANYAN_RETENTION:-30d}
+      # 绑定挂载 ./data 时对齐宿主目录属主，避免降权后写不进去
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: Asia/Shanghai
+
+    volumes:
+      # 消息库、附件与管理令牌都落在这里，备份这一处即可
+      - ./data:/app/data
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8787/v1/health"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3

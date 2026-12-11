@@ -1,0 +1,37 @@
+# 构建镜像时忽略的内容。
+#
+# 只保留源码与依赖清单：node_modules、前端产物、数据库一律排除，
+# 它们要么在镜像里不需要，要么根本不该进镜像（尤其是 data/ 里的真实消息与附件）。
+.git
+.gitignore
+.workbuddy
+
+# 构建产物与本地二进制
+#
+# bin/ 不排除：Dockerfile 是「装配式」，CI 预编译的二进制通过
+# COPY bin/chuanyan 进镜像，必须出现在构建上下文里。
+# 排除 bin/ 会让 COPY 报「找不到」这种误导性错误（实为 CopyIgnoredFile）。
+web/dist/
+internal/web/dist/
+
+# 本地数据（含真实消息、附件与 token，绝不能进镜像层）
+data/
+
+# 依赖目录
+web/node_modules/
+
+# 开发与文档
+# scripts/ 不排除：Dockerfile 虽不再 COPY 它（降权入口下沉到基镜），
+# 保留进上下文无代价，也避免「排除目录再取反」绕过 check-docker.py 的静态判位。
+docs/
+README.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# 杂项
+**/.DS_Store
+**/*.log
+**/*.db
+**/*.db-wal
+**/*.db-shm

@@ -1,0 +1,102 @@
+# Felix2yu 组织统一依赖更新配置 —— 模板来自 Felix2yu/.github/preset/dependabot.yml
+#
+# 本仓库差异：后端 Go + 前端 React/Vite（web/），有装配式 Dockerfile，
+# 因此四段齐全（gomod / npm / docker / github-actions）。
+# 升级时整份覆盖，不要在副本里手改 —— 否则下次同步会打架。
+# 设计理由与合并策略见 Felix2yu/.github/docs/dependabot.md
+
+version: 2
+updates:
+  # ── Go 后端 ─────────────────────────────────────────────────────────
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "00:00"
+      timezone: "Asia/Shanghai"
+    # 默认只有 5，达到上限后会「静默停止」提新 PR 且不报错；10 容纳分组后的峰值
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "build"
+      prefix-development: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
+    # patch / minor 合成一个 PR（否则每周十几个 PR，没人看得完）；
+    # major 单独成组：它要读 changelog，不能混在一堆 patch 里顺手合掉
+    groups:
+      go-minor-patch:
+        patterns: ["*"]
+        update-types: ["patch", "minor"]
+      go-major:
+        patterns: ["*"]
+        update-types: ["major"]
+
+  # ── 前端 npm ────────────────────────────────────────────────────────
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "00:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "build"
+      prefix-development: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: ["patch", "minor"]
+      npm-major:
+        patterns: ["*"]
+        update-types: ["major"]
+    # typescript 的 major 不提 PR：本仓库用 `tsc --noEmit` 做类型检查，
+    # 而 typescript@7 是原生（Go）编译器，与 6 的 tsc 行为不同（CLI 选项、
+    # 诊断输出都可能变），升级必须独立一次 PR 并在本地验证 tsc + vite build。
+    # eslint 系列同样锁定 major：React 插件对新 ESLint 大版本的 context API
+    # 变更常常是加载期硬失败，报错信息里看不出是版本问题。当前仓库尚未接入
+    # eslint，规则先留着，接入后即生效。
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
+
+  # ── Docker 基础镜像 ─────────────────────────────────────────────────
+  # 只覆盖 Dockerfile 里的镜像 tag；公共基镜 ghcr.io/felix2yu/base 由
+  # base-image.yml 主动 dispatch 重建，不在这里跟踪（见 docs/docker.md 第三节）。
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "00:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "docker"
+
+  # ── GitHub Actions ──────────────────────────────────────────────────
+  # 注：Felix2yu/.github/.github/workflows/*.yml@v1 这种远程 reusable workflow 引用
+  # Dependabot 认不出来，得手动 version bump；这里管的是 ci.yml 里散落的
+  # actions/checkout、actions/cache 等第三方 action 的版本。
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "00:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore"
+    labels:
+      - "dependencies"
