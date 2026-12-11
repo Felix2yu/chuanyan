@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Felix2yu/chuanyan/internal/attachments"
+	"github.com/Felix2yu/chuanyan/internal/backup"
 	"github.com/Felix2yu/chuanyan/internal/bridge"
 	"github.com/Felix2yu/chuanyan/internal/config"
 	"github.com/Felix2yu/chuanyan/internal/discovery"
@@ -41,6 +42,15 @@ func main() {
 			}
 			defer st.Close()
 			fmt.Println(st.AdminToken())
+			return
+		case "backup":
+			// 必须早于任何存储初始化：导出进程不该跑迁移、不该建目录、不该产空库。
+			// 契约见 Felix2yu/.github/docs/backup.md（stdout 只有备份数据）。
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+			cfg := loadConfig()
+			if err := backup.Run(cfg.DataDir, os.Stdout, os.Stderr); err != nil {
+				fatal(err)
+			}
 			return
 		case "scan":
 			cfg := loadConfig()
@@ -154,6 +164,7 @@ func usage() {
 Usage:
   chuanyan [serve] [flags]   start the server
   chuanyan token             print the admin token
+  chuanyan backup            export database + attachments as a zip to stdout
   chuanyan scan [root]       inspect local apps for notification wiring
   chuanyan version           print version
 

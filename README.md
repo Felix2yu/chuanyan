@@ -48,6 +48,7 @@ ntfys://你的域名/主题?token=你的令牌&auth=token
 | ntfy 边缘 | `internal/server/publish*.go`、`subscribe.go` | 发布、订阅、历史、已读/清空、附件 |
 | 管理 API | `internal/server/admin.go` | 收件箱、主题、设置、SSE 管理流 |
 | 桥接 | `internal/server/bridge_api.go`、`internal/bridge` | 来源、路由、入站、投递重试、Webhook 签名 |
+| 备份 | `internal/backup` | `backup` 子命令：`VACUUM INTO` 快照 + 附件，打 zip 到 stdout |
 | 实时 | `internal/realtime` | 进程内 SSE/WS 订阅广播 |
 | 发现 | `internal/discovery` | 只读扫描 `~/Git` 的 go.mod、compose、README 等通知痕迹 |
 | 前端 | `web/` | React 19 + Vite；收件箱 / 桥接网络 / 设置 |
@@ -62,7 +63,7 @@ ntfys://你的域名/主题?token=你的令牌&auth=token
 - **deliveries**：每次出站投递的状态、尝试次数、下次重试、响应码与错误。
 - **settings**：实例名、全局保留、全局条数上限、管理令牌。
 
-附件保存在 `data/attachments/<message-id>/`，数据库只存相对路径与公开 URL；消息删除或过期时一并清除。
+附件按 `data/attachments/<id 的 sha256 首字节 hex>/<id>.bin` 存放，数据库只存相对路径与公开 URL；消息删除或过期时一并清除。
 
 ## 接口兼容范围
 
@@ -111,7 +112,44 @@ ntfys://你的域名/主题?token=你的令牌&auth=token
 - **设置**：实例名、全局保留、令牌查看/轮换、Apprise 接入示例、清理触发、外观、兼容范围。
 - 快捷键：`C` 新消息、`/` 搜索、`J/K` 上下切换、`Esc` 关闭。
 
-开发时 `make dev` 启动 Vite（代理到 `:8787`）；生产 `make build` 会把前端嵌入二进制。
+开发时分两个终端：`make dev` 起后端（`go run ./cmd/chuanyan serve`），另开一个终端 `cd web && pnpm dev` 起 Vite（已代理 `/api`、`/v1`、`/file` 到 `:8787`）。
+
+生产 `make build` 调 `scripts/build.sh`：构建前端 → 把 `web/dist` 同步到 `internal/web/dist`（`go:embed` 位）→ 编出 `bin/chuanyan`。不要在仓库根直接 `go build .`，main 包在 `cmd/chuanyan/`。
+
+## 部署
+
+镜像由 GitHub Actions 在推送到 `main` 后构建并发布到 GHCR，amd64 / arm64 合成同一 manifest，公开仓库可直接匿名拉取：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+| 项 | 值 |
+| --- | --- |
+| 镜像 | `ghcr.io/felix2yu/chuanyan:latest`，或钉版本 `:v1.2.3` |
+| 监听 | 容器内 `:8787`（由 `CHUANYAN_LISTEN` 控制，默认已是 `:8787`） |
+| 数据目录 | `/app/data` 卷：`chuanyan.db`、`attachments/`、`token` |
+| 必须设置 | `CHUANYAN_BASE_URL` 为客户端可达地址 —— 附件链接与 Apprise 示例都用它拼绝对地址 |
+| 降权 | 基镜按 `PUID`/`PGID`（默认 1000:1000）chown 数据目录；绑定挂载时把它改成宿主目录属主即可 |
+| 探活 | `GET /v1/health`（免鉴权，配了令牌也不会 401） |
+
+前面挂反向代理时，`CHUANYAN_BASE_URL` 必须写外部地址，否则附件链接会指向容器内的 `127.0.0.1`。
+
+## 备份与恢复
+
+内嵌 SQLite 的应用要提供自导出（契约见 `Felix2yu/.github` 的 `docs/backup.md`），本仓库实现了 `backup` 子命令：
+
+```bash
+./bin/chuanyan backup > chuanyan-backup.zip
+# 容器内：docker exec chuanyan /app/chuanyan backup > chuanyan-backup.zip
+```
+
+- 产物是 zip，含 `chuanyan.db` 与 `attachments/`。数据库用 `VACUUM INTO` 取事务一致快照，而不是复制 `.db`/`-wal`/`-shm`（活跃写入下直接复制会周期性产出损坏副本）。
+- stdout 只承载备份数据，进度与错误一律走 stderr；数据库不存在时报错并退出 1，不会静默创建空库。
+- `docker-compose.yml` 已声明 `BACKUP_SQLITE_CMD=/app/chuanyan backup` 与 `BACKUP_SQLITE_EXT=zip`，`docker-db-auto-backup` 可直接识别。
+- **只备份数据库不备份附件是错的**：消息里的附件引用指向 `attachments/`，所以这里把两者打成一个包。
+
+恢复：停服务 → 把 zip 解压覆盖到数据目录（`chuanyan.db` 与 `attachments/`）→ 修属主与 PUID/PGID 一致 → 启动。
 
 ## 实现优先级
 

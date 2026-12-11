@@ -30,6 +30,10 @@ services:
       CHUANYAN_BASE_URL: ${CHUANYAN_BASE_URL:-http://localhost:8787}
       # 未设置的保留策略（秒或时长串）与清理周期
       CHUANYAN_RETENTION: ${CHUANYAN_RETENTION:-30d}
+      # 供 docker-db-auto-backup 识别并自导出（契约见 docs/backup.md）：
+      # /app 不在 PATH 上，必须写绝对路径；值裸写，不要加引号
+      BACKUP_SQLITE_CMD: /app/chuanyan backup
+      BACKUP_SQLITE_EXT: zip
       # 绑定挂载 ./data 时对齐宿主目录属主，避免降权后写不进去
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
