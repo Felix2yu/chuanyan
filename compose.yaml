@@ -22,6 +22,9 @@ services:
       # 管理员令牌只在首次启动引导时使用，之后以数据库哈希为准。
       CHUANYAN_ADMIN_TOKEN: ${CHUANYAN_ADMIN_TOKEN:-}
       CHUANYAN_BASE_URL: ${CHUANYAN_BASE_URL:-}
+      # docker-db-auto-backup 自导出契约：容器内二进制为绝对路径。
+      BACKUP_SQLITE_CMD: /usr/local/bin/chuanyan backup
+      BACKUP_SQLITE_EXT: zip
       CHUANYAN_RETENTION_SECONDS: ${CHUANYAN_RETENTION_SECONDS:-0}
       CHUANYAN_MAX_MESSAGE_BYTES: ${CHUANYAN_MAX_MESSAGE_BYTES:-65536}
       CHUANYAN_MAX_ATTACHMENT_BYTES: ${CHUANYAN_MAX_ATTACHMENT_BYTES:-15728640}

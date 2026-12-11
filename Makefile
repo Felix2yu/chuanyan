@@ -1,28 +1,19 @@
 GO ?= go
 PNPM ?= pnpm
-BIN := bin/chuanyan
-MODULE := $(shell $(GO) list -m)
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS := -s -w \
-	-X $(MODULE)/internal/buildinfo.Version=$(VERSION) \
-	-X $(MODULE)/internal/buildinfo.Commit=$(COMMIT) \
-	-X $(MODULE)/internal/buildinfo.BuildTime=$(BUILD_TIME)
+# VERSION / COMMIT / BUILD_TIME 的注入统一由 scripts/build.sh 处理。
 
 .PHONY: all dev web web-deps build test vet fmt interop clean
 
 all: build
 
 web-deps:
-	$(PNPM) --dir web install
+	$(PNPM) --dir web install --frozen-lockfile
 
 web: web-deps
 	$(PNPM) --dir web build
 
-build: web
-	mkdir -p bin
-	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/chuanyan
+build:
+	./scripts/build.sh
 
 dev:
 	$(GO) run ./cmd/chuanyan

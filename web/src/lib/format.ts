@@ -1,4 +1,5 @@
 // 时间、体积与附件的展示辅助：保持列表紧凑，同时保留可读的绝对时间。
+import emojiMap from "./emojisMapped";
 
 const minute = 60;
 const hour = 60 * minute;
@@ -94,4 +95,19 @@ export function isImageType(type: string | undefined): boolean {
 export function isMarkdownType(type: string | undefined): boolean {
   if (!type) return false;
   return type.toLowerCase().includes("markdown") || type.toLowerCase().includes("text/x-markdown");
+}
+
+/** ntfy 标签语义：emoji 短代码转成图形，其余标签按原文展示。 */
+export function emojiList(tags?: string[]): string[] {
+  return (tags ?? []).map((tag) => emojiMap[tag]).filter((value): value is string => Boolean(value));
+}
+
+export function unmatchedTags(tags?: string[]): string[] {
+  return (tags ?? []).filter((tag) => !(tag in emojiMap));
+}
+
+export function withEmojis(text: string, tags?: string[]): string {
+  const emojis = emojiList(tags);
+  if (emojis.length === 0) return text;
+  return `${emojis.join(" ")} ${text}`.trim();
 }

@@ -3,15 +3,20 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/Felix2yu/chuanyan/internal/app"
+	"github.com/Felix2yu/chuanyan/internal/backup"
 	"github.com/Felix2yu/chuanyan/internal/buildinfo"
 	"github.com/Felix2yu/chuanyan/internal/config"
+	"github.com/Felix2yu/chuanyan/internal/discovery"
 )
 
 func main() {
@@ -25,6 +30,52 @@ func main() {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// 备份必须在装载应用前完成：导出进程不跑迁移、不建目录、不覆盖已有数据。
+	if len(os.Args) > 1 && os.Args[1] == "backup" {
+		cfg, err := config.Load()
+		if err != nil {
+			logger.Error("加载配置失败", "err", err)
+			os.Exit(1)
+		}
+		if err := backup.Run(cfg.DataDir, os.Stdout, os.Stderr); err != nil {
+			logger.Error("备份失败", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// scan 只读文件系统：不加载配置、不打开数据库、不写入任何文件。
+	if len(os.Args) > 1 && os.Args[1] == "scan" {
+		root := os.Getenv("CHUANYAN_APPS_ROOT")
+		if len(os.Args) > 2 {
+			root = os.Args[2]
+		}
+		if root == "" {
+			logger.Error("请指定扫描目录：chuanyan scan <root> 或设置 CHUANYAN_APPS_ROOT")
+			os.Exit(2)
+		}
+		if strings.HasPrefix(root, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				logger.Error("展开扫描目录失败", "err", err)
+				os.Exit(1)
+			}
+			root = filepath.Join(home, root[2:])
+		}
+		apps, err := discovery.Scan(root, nil)
+		if err != nil {
+			logger.Error("扫描失败", "err", err)
+			os.Exit(1)
+		}
+		payload, err := json.MarshalIndent(map[string]any{"root": root, "apps": apps}, "", "  ")
+		if err != nil {
+			logger.Error("序列化扫描结果失败", "err", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(payload))
+		return
+	}
 
 	cfg, err := config.Load()
 	if err != nil {

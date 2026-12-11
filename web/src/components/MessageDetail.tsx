@@ -5,12 +5,14 @@ import { executeAction, getMessage } from "../api/messages";
 import type { ActionExecution, MessageAction, MessageDetail as MessageDetailData, MessageItem } from "../api/types";
 import {
   attachmentPath,
+  emojiList,
   formatAbsolute,
   formatBytes,
   formatDuration,
   formatRelative,
   isImageType,
   isMarkdownType,
+  unmatchedTags,
 } from "../lib/format";
 import { ConfirmDialog } from "./Dialog";
 import {
@@ -103,6 +105,8 @@ export function MessageDetail({
   const deletingRef = useRef(false);
   const callbacksRef = useRef({ onMissing, onMarkRead, onTogglePin, onDelete, onToast });
   callbacksRef.current = { onMissing, onMarkRead, onTogglePin, onDelete, onToast };
+  const detailEmojis = detail ? emojiList(detail.tags).join(" ") : "";
+  const otherTags = detail ? unmatchedTags(detail.tags) : [];
 
   useEffect(() => {
     let alive = true;
@@ -303,7 +307,14 @@ export function MessageDetail({
 
         {detail && (
           <>
-            <h2 className="detail-title">{detail.title.trim() || "（无标题）"}</h2>
+            <h2 className="detail-title">
+              {detailEmojis && (
+                <span className="title-emojis" aria-hidden="true">
+                  {detailEmojis}
+                </span>
+              )}
+              {detail.title.trim() || "（无标题）"}
+            </h2>
 
             <div className="detail-meta">
               <span className={`priority-badge prio-${detail.priority}`}>P{detail.priority}</span>
@@ -314,10 +325,10 @@ export function MessageDetail({
               {detail.origin && <span className="meta-inline">来源 {detail.origin.name}</span>}
             </div>
 
-            {detail.tags?.length > 0 && (
+            {otherTags.length > 0 && (
               <div className="detail-tags">
-                {detail.tags.map((tag) => (
-                  <span key={tag} className="tag-chip">
+                {otherTags.map((tag) => (
+                  <span key={tag} className="tag-chip" title={tag}>
                     {tag}
                   </span>
                 ))}

@@ -47,6 +47,15 @@ export interface TopicSummary {
   pinned_count: number;
 }
 
+export interface DiscoveredApp {
+  id: string;
+  name: string;
+  path: string;
+  signals: string[];
+  suggested_topic: string;
+  registered: boolean;
+}
+
 export interface MessageAction {
   id: string;
   action: string;

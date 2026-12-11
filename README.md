@@ -44,10 +44,20 @@ $CHUANYAN_DATA_DIR/
 └── attachments/       # 本地附件原始文件
 ```
 
+- 在线一致性备份（推荐）：`./bin/chuanyan backup > backup.zip`。stdout 只输出 zip 数据，进度与错误走 stderr；容器内用 `docker exec chuanyan /usr/local/bin/chuanyan backup > backup.zip`。导出内容包含 `chuanyan.db`（`VACUUM INTO` 事务一致快照）、`secret.key` 与 `attachments/`；数据库不存在时报错且不创建空库。
 - 停机一致性备份：停止进程后复制整个数据目录。
-- 在线一致性备份：先执行 `sqlite3 chuanyan.db ".backup 'backup.db'"`，再复制 `secret.key` 与 `attachments/`；恢复时用备份文件替换 `chuanyan.db` 并删除旧的 `-wal`/`-shm`。
+- 手工在线备份：先执行 `sqlite3 chuanyan.db ".backup 'backup.db'"`，再复制 `secret.key` 与 `attachments/`；恢复时替换数据库并删除旧的 `-wal`/`-shm`。
 - 丢失 `secret.key` 会导致已保存的 Webhook 敏感头无法解密；丢失 `attachments/` 会导致附件记录存在但下载 404。
 - 重启恢复：SQLite 与附件先落盘再广播，正常停机或异常重启后均以数据库为准；待投递任务会从 `deliveries` 恢复。
+
+## 本机应用发现
+
+扫描只读取项目根附近的少量元数据文件（`README.md`、`go.mod`、`package.json`、Compose/配置文件、`.env*` 等），识别 `ntfy`、`apprise`、`webhook`、`notify`/`通知`/`告警` 信号，建议主题为 `app-<目录名>`。限制目录深度、单文件 256 KiB、每项目 60 个候选文件，最多返回 120 个应用；跳过隐藏目录、依赖目录与 `chuanyan` 自身。
+
+- CLI：`./bin/chuanyan scan [root]` 向 stdout 输出 JSON（`root` 与 `apps`），位置参数优先于 `CHUANYAN_APPS_ROOT`。该子命令在配置装载前返回，不打开数据库、不读取密钥、不创建数据目录。
+- 管理 API：`GET /api/v1/discovery`，需管理员令牌 Bearer 或登录会话，返回 `{data:{root,apps}}`。根目录取自 `CHUANYAN_APPS_ROOT`，支持 `~/` 前缀；未配置时返回 400 `apps_root_not_configured`。
+- 注册状态：`registered` 由 `topics` 表中是否存在建议主题决定。向该主题发布首条消息即视为已接入，主题页的“发现应用”会实时反映，无需新增存储表。
+- 扫描本身不修改被扫描目录；CLI 完全不读存储，API 仅读主题名。
 
 ## 容器与 Compose
 
@@ -67,6 +77,7 @@ curl --noproxy '*' http://127.0.0.1:8090/healthz
 ## 安全边界
 
 - 无公开注册入口：仅管理员令牌换取 Web 会话；应用令牌按 `publish|subscribe|manage` 与主题模式授权，撤销立即生效。
+- 客户端认证只接受 `Authorization: Bearer <token>` 与 Basic（令牌放在密码或用户名位，兼容 Apprise）；`?token=` 与 `X-Chuanyan-Token` 不是本版接口，旧客户端须改用 Authorization 头。
 - 会话 Cookie 为 `HttpOnly`、`SameSite=Strict`；管理 API 的非安全方法拒绝跨站写请求。
 - 附件下载强制认证并校验主题授权；仅安全光栅图片允许内联预览，SVG/HTML 等强制下载，响应附带 CSP 沙箱。
 - 远程 `Attach` 只保存 URL、不主动抓取；Webhook 与测试目标由管理员显式配置并限制为 `http(s)`。若部署在不可信环境，请通过防火墙限制服务可访问的出站地址，避免管理员配置指向内网元数据服务。

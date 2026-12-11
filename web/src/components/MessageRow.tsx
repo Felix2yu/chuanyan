@@ -1,5 +1,5 @@
 import type { MessageItem } from "../api/types";
-import { formatAbsolute, formatBytes, formatRelative } from "../lib/format";
+import { emojiList, formatAbsolute, formatBytes, formatRelative, unmatchedTags } from "../lib/format";
 import { FileIcon, PinIcon } from "./Icons";
 
 function stripInlineMarkdown(value: string): string {
@@ -66,7 +66,8 @@ export function MessageRow({
   onTogglePin: () => void;
   pinning: boolean;
 }) {
-  const tags = item.tags ?? [];
+  const tags = unmatchedTags(item.tags);
+  const emojis = emojiList(item.tags).join(" ");
   const visibleTags = tags.slice(0, 3);
   const extraTags = tags.length - visibleTags.length;
   const excerpt = excerptOf(item);
@@ -81,7 +82,14 @@ export function MessageRow({
         <span className="unread-dot" aria-hidden="true" />
         <span className="message-main">
           <span className="message-line">
-            <span className="message-title">{titleOf(item)}</span>
+            <span className="message-title">
+              {emojis && (
+                <span className="title-emojis" aria-hidden="true">
+                  {emojis}
+                </span>
+              )}
+              {titleOf(item)}
+            </span>
             <time className="mono message-time" dateTime={new Date(item.time * 1000).toISOString()} title={formatAbsolute(item.time)}>
               {formatRelative(item.time)}
             </time>

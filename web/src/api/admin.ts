@@ -2,6 +2,7 @@ import { apiRequest } from "./client";
 import type {
   Delivery,
   DeliveryStatus,
+  DiscoveredApp,
   MaintenanceInfo,
   Rule,
   RulePayload,
@@ -25,6 +26,10 @@ export interface TopicPatch {
 
 export function listTopics(): Promise<{ topics: TopicSummary[] }> {
   return apiRequest<{ topics: TopicSummary[] }>("/topics");
+}
+
+export function discoverApps(): Promise<{ root: string; apps: DiscoveredApp[] }> {
+  return apiRequest<{ root: string; apps: DiscoveredApp[] }>("/discovery");
 }
 
 export function getTopic(name: string): Promise<TopicSummary> {

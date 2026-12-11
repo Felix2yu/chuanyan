@@ -1015,6 +1015,78 @@ pre {
   box-shadow: 0 0 0 3px var(--signal-soft);
 }
 
+.page-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge.is-registered {
+  border-color: transparent;
+  background: var(--signal-soft);
+  color: var(--signal);
+}
+
+.discovery-hint {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.discovery-list {
+  display: grid;
+  gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.discovery-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper-sunken);
+}
+
+.discovery-item-copy {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+
+.discovery-item-copy strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.discovery-item-copy small {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discovery-item-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.discovery-item-tail {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;
@@ -2455,6 +2527,18 @@ pre {
 
 .message-row.is-unread .message-title {
   font-weight: 700;
+}
+
+.title-emojis {
+  margin-right: 0.35em;
+  font-size: 0.9em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.detail-title .title-emojis {
+  font-size: 0.72em;
+  vertical-align: 0.06em;
 }
 
 .message-time {

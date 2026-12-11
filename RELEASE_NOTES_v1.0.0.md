@@ -81,6 +81,7 @@ v1.0.0 是首个正式版本，包含完整的发布/订阅兼容面、管理 AP
 - 定时发送、模板渲染、邮件 / 短信 / 电话 / Firebase / APNs / Web Push / UnifiedPush。
 - Matrix、S3、Postgres、集群与多节点同步。
 - ntfy 全量订阅过滤器与公共实例限额策略；已知但不支持的发布参数会返回明确的 4xx，而非静默成功。
+- `?token=` 与 `X-Chuanyan-Token` 认证方式：客户端统一使用 `Authorization: Bearer` 或 Basic（Apprise 走 Basic），Web 侧使用同源会话 Cookie。
 
 ## 安全说明
 

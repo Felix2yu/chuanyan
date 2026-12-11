@@ -1,0 +1,59 @@
+name: CI
+
+# main 是当前主线，master 为历史分支；两者都纳入触发，避免默认分支
+# 仍指向 master 时推送绕开流水线。
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    uses: Felix2yu/.github/.github/workflows/reusable-test.yml@v1
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+    with:
+      go-dir: .
+      test-packages: ./...
+      test-flags: -race -covermode=atomic
+      web-dir: web
+      node-version-file: .nvmrc
+      # Vite 直接输出到 internal/static/dist；这里只补回被 emptyOutDir
+      # 删除的 go:embed 占位文件，保证 go test/vet 能编译。
+      frontend-stage-command: bash scripts/build.sh --stage-only
+      codecov-flag-go: backend
+      codecov-flag-web: frontend
+
+  # 验证单二进制可构建。镜像发布暂不接入：当前 Dockerfile 自带前端与 Go
+  # 工具链，与 reusable-image 的「runner 预编译 + Dockerfile 只装配」契约不同，
+  # 直接接入会构建出错误镜像；待 Dockerfile 改为装配式后再补 image/release job。
+  build:
+    needs: test
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: bash scripts/build.sh

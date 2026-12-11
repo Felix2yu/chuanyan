@@ -12,3 +12,5 @@ web/dist/
 
 /internal/static/dist/*
 !/internal/static/dist/.keep
+
+.workbuddy/

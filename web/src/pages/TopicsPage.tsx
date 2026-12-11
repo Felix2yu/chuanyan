@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { clearTopic, listTopics, updateTopic, type TopicPatch } from "../api/admin";
-import type { TopicSummary } from "../api/types";
+import { clearTopic, discoverApps, listTopics, updateTopic, type TopicPatch } from "../api/admin";
+import type { DiscoveredApp, TopicSummary } from "../api/types";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { InlineError, Skeleton } from "../components/Feedback";
-import { HashIcon, RefreshIcon, TrashIcon } from "../components/Icons";
+import { HashIcon, RefreshIcon, SearchIcon, TrashIcon } from "../components/Icons";
 import { PageHeader } from "../components/PageHeader";
 import { ToastViewport, useToast } from "../components/Toast";
 import { notifyWorkspace } from "../hooks/useEventStream";
@@ -61,6 +61,10 @@ export function TopicsPage() {
   const [formError, setFormError] = useState("");
   const [clearTarget, setClearTarget] = useState<TopicSummary | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
+  const [discoverData, setDiscoverData] = useState<{ root: string; apps: DiscoveredApp[] } | null>(null);
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverError, setDiscoverError] = useState("");
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setStatus((current) => (current === "ready" ? current : "loading"));
@@ -156,6 +160,25 @@ export function TopicsPage() {
     }
   };
 
+  const runDiscover = useCallback(async () => {
+    setDiscoverLoading(true);
+    setDiscoverError("");
+    try {
+      const data = await discoverApps();
+      setDiscoverData(data);
+    } catch (err) {
+      setDiscoverError(err instanceof Error ? err.message : "扫描本机应用失败");
+      setDiscoverData(null);
+    } finally {
+      setDiscoverLoading(false);
+    }
+  }, []);
+
+  const openDiscover = () => {
+    setDiscoverOpen(true);
+    void runDiscover();
+  };
+
   return (
     <div className="page">
       <PageHeader
@@ -163,10 +186,16 @@ export function TopicsPage() {
         title="主题"
         description="主题是传言里的频段：消息发布到这里，保留策略、显示名与清理动作也在这里管理。"
         actions={
-          <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={status === "loading"}>
-            <RefreshIcon size={16} />
-            刷新
-          </button>
+          <div className="page-actions-group">
+            <button type="button" className="btn btn-secondary" onClick={openDiscover}>
+              <SearchIcon size={16} />
+              发现应用
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={status === "loading"}>
+              <RefreshIcon size={16} />
+              刷新
+            </button>
+          </div>
         }
       />
 
@@ -269,6 +298,60 @@ export function TopicsPage() {
           ))}
         </div>
       )}
+
+      <Dialog
+        open={discoverOpen}
+        eyebrow="DISCOVERY"
+        title="本机应用发现"
+        description="扫描开发目录下的项目元数据，找出可能接入传言的应用。已接入状态取自主题表。"
+        onClose={() => setDiscoverOpen(false)}
+        footer={
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void runDiscover()}
+            disabled={discoverLoading}
+          >
+            <RefreshIcon size={15} />
+            重新扫描
+          </button>
+        }
+      >
+        {discoverError && <p className="form-error">{discoverError}</p>}
+        {discoverLoading && <p className="discovery-hint">正在扫描…</p>}
+        {!discoverLoading && !discoverError && discoverData && (
+          <>
+            <p className="discovery-hint mono">根目录 {discoverData.root || "未配置"}</p>
+            {discoverData.apps.length === 0 ? (
+              <p className="discovery-hint">没有发现带通知配置的应用。</p>
+            ) : (
+              <div className="discovery-list">
+                {discoverData.apps.map((app) => (
+                  <div className="discovery-item" key={app.id}>
+                    <span className="discovery-item-copy">
+                      <strong>{app.name}</strong>
+                      <small title={app.path}>{app.path}</small>
+                      <span className="discovery-item-flags">
+                        {app.signals.map((signal) => (
+                          <span className="tag-chip" key={signal}>
+                            {signal}
+                          </span>
+                        ))}
+                      </span>
+                    </span>
+                    <span className="discovery-item-tail">
+                      <code className="mono">{app.suggested_topic}</code>
+                      <span className={app.registered ? "badge is-registered" : "badge"}>
+                        {app.registered ? "已接入" : "未接入"}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </Dialog>
 
       <Dialog
         open={Boolean(editor)}

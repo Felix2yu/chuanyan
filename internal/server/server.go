@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/events", s.authed("", true, s.handleEvents))
 	mux.HandleFunc("GET /api/v1/overview", s.authed("", true, s.handleOverview))
 	mux.HandleFunc("GET /api/v1/topics", s.authed("", true, s.handleListTopics))
+	mux.HandleFunc("GET /api/v1/discovery", s.authed("", true, s.handleDiscovery))
 	mux.HandleFunc("GET /api/v1/topics/{name}", s.authed("", true, s.handleGetTopic))
 	mux.HandleFunc("PATCH /api/v1/topics/{name}", s.authed("", true, s.handleUpdateTopic))
 	mux.HandleFunc("POST /api/v1/topics/{name}/clear", s.authed("", true, s.handleClearTopic))

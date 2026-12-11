@@ -28,6 +28,7 @@ type Config struct {
 	DataDir                 string
 	AdminToken              string
 	BaseURL                 string
+	AppsRoot                string
 	MaxMessageBytes         int64
 	MaxAttachmentBytes      int64
 	MaxTotalAttachmentBytes int64
@@ -66,6 +67,9 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	}
 	if v := strings.TrimSpace(getenv("CHUANYAN_DATA_DIR")); v != "" {
 		cfg.DataDir = v
+	}
+	if v := strings.TrimSpace(getenv("CHUANYAN_APPS_ROOT")); v != "" {
+		cfg.AppsRoot = expandHome(v)
 	}
 	if err := intEnv(getenv, "CHUANYAN_MAX_MESSAGE_BYTES", &cfg.MaxMessageBytes, 1); err != nil {
 		return Config{}, err
@@ -144,6 +148,22 @@ func (c Config) validate() error {
 		return fmt.Errorf("CHUANYAN_SHUTDOWN_TIMEOUT 必须大于 0")
 	}
 	return nil
+}
+
+// expandHome 展开 ~ 前缀，便于在配置中直接写本机开发目录。
+func expandHome(path string) string {
+	if path == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return path
+	}
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
 }
 
 func defaultDataDir() (string, error) {
