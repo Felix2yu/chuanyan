@@ -2,7 +2,7 @@ GO ?= go
 PNPM ?= pnpm
 # VERSION / COMMIT / BUILD_TIME 的注入统一由 scripts/build.sh 处理。
 
-.PHONY: all dev web web-deps build test vet fmt interop clean
+.PHONY: all dev web web-deps build test vet lint fmt docker interop clean
 
 all: build
 
@@ -24,8 +24,15 @@ test:
 vet:
 	$(GO) vet ./...
 
+lint: vet
+	@test -z "$$(gofmt -l cmd internal)" || { echo "gofmt 未格式化：$$(gofmt -l cmd internal)"; exit 1; }
+	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run; else echo "  （golangci-lint 未安装，跳过）"; fi
+
 fmt:
 	gofmt -l -w .
+
+docker: build
+	docker build -t chuanyan:dev .
 
 interop:
 	./interop/run.sh
@@ -34,4 +41,4 @@ clean:
 	rm -rf bin web/node_modules
 	find internal/static/dist -mindepth 1 -delete
 	mkdir -p internal/static/dist
-	touch internal/static/dist/.keep
+	touch internal/static/dist/.gitkeep

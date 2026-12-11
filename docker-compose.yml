@@ -1,15 +1,10 @@
 # 传言容器编排：单服务 + 命名数据卷。
 # 首次启动前请设置 CHUANYAN_ADMIN_TOKEN；未设置时会在日志中生成一次性管理员令牌。
+# 装配式镜像：先 make build 产出 bin/chuanyan，再 docker compose up -d --build。
 services:
   chuanyan:
     build:
       context: .
-      args:
-        VERSION: ${CHUANYAN_VERSION:-compose}
-        COMMIT: ${CHUANYAN_COMMIT:-unknown}
-        # 网络受限时可通过这两个变量切换到可用镜像源。
-        GOPROXY: ${CHUANYAN_GOPROXY:-https://proxy.golang.org,direct}
-        NPM_REGISTRY: ${CHUANYAN_NPM_REGISTRY:-https://registry.npmjs.org}
     image: chuanyan:local
     container_name: chuanyan
     restart: unless-stopped
@@ -17,13 +12,16 @@ services:
       # 默认只绑定回环地址；需要局域网访问时改为 "8090:8090" 并自行加 TLS 反向代理。
       - "127.0.0.1:8090:8090"
     environment:
+      # 公共基镜按 PUID/PGID 对 APP_DATA_DIR 做 chown 后降权；默认 1000:1000。
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
       CHUANYAN_ADDR: 0.0.0.0:8090
-      CHUANYAN_DATA_DIR: /data
+      CHUANYAN_DATA_DIR: /app/data
       # 管理员令牌只在首次启动引导时使用，之后以数据库哈希为准。
       CHUANYAN_ADMIN_TOKEN: ${CHUANYAN_ADMIN_TOKEN:-}
       CHUANYAN_BASE_URL: ${CHUANYAN_BASE_URL:-}
-      # docker-db-auto-backup 自导出契约：容器内二进制为绝对路径。
-      BACKUP_SQLITE_CMD: /usr/local/bin/chuanyan backup
+      # docker-db-auto-backup 自导出契约：/app 不在 PATH 上，必须写绝对路径。
+      BACKUP_SQLITE_CMD: /app/chuanyan backup
       BACKUP_SQLITE_EXT: zip
       CHUANYAN_RETENTION_SECONDS: ${CHUANYAN_RETENTION_SECONDS:-0}
       CHUANYAN_MAX_MESSAGE_BYTES: ${CHUANYAN_MAX_MESSAGE_BYTES:-65536}
@@ -33,7 +31,7 @@ services:
       CHUANYAN_HTTP_TIMEOUT: ${CHUANYAN_HTTP_TIMEOUT:-10s}
     volumes:
       # 卷内包含 chuanyan.db、attachments/ 与 secret.key，备份时三者缺一不可。
-      - chuanyan-data:/data
+      - chuanyan-data:/app/data
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/healthz"]
       interval: 30s

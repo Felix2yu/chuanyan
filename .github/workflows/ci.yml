@@ -10,6 +10,11 @@ on:
     branches: [main, master]
   release:
     types: [published]
+  # 公共基镜更新后即时重建（装配式镜像已接入 base-image 重建链路）。
+  repository_dispatch:
+    types: [base-image-updated]
+  schedule:
+    - cron: '0 3 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -36,24 +41,35 @@ jobs:
       codecov-flag-go: backend
       codecov-flag-web: frontend
 
-  # 验证单二进制可构建。镜像发布暂不接入：当前 Dockerfile 自带前端与 Go
-  # 工具链，与 reusable-image 的「runner 预编译 + Dockerfile 只装配」契约不同，
-  # 直接接入会构建出错误镜像；待 Dockerfile 改为装配式后再补 image/release job。
-  build:
+  image:
     needs: test
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: web/package.json
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-      - run: bash scripts/build.sh
+    permissions:
+      contents: read
+      packages: write
+    uses: Felix2yu/.github/.github/workflows/reusable-image.yml@v1
+    with:
+      go-dir: .
+      main-package: ./cmd/chuanyan
+      binary-name: chuanyan
+      image-name: ghcr.io/felix2yu/chuanyan
+      web-dir: web
+      # 与 test job 同一 stage 实现，避免两处维护拷贝逻辑。
+      frontend-stage-command: bash scripts/build.sh --stage-only
+
+  release:
+    if: github.event_name == 'release'
+    permissions:
+      contents: write
+    uses: Felix2yu/.github/.github/workflows/reusable-release.yml@v1
+    with:
+      go-dir: .
+      main-package: ./cmd/chuanyan
+      binary-name: chuanyan
+      web-dir: web
+      frontend-stage-command: bash scripts/build.sh --stage-only
+      # 版本变量在 internal/buildinfo 包而非 main 包；额外两项用占位符注入，
+      # 否则二进制 --version 会永远显示 dev/unknown。
+      version-var: github.com/Felix2yu/chuanyan/internal/buildinfo.Version
+      extra-version-vars: >-
+        github.com/Felix2yu/chuanyan/internal/buildinfo.Commit={{sha8}}
+        github.com/Felix2yu/chuanyan/internal/buildinfo.BuildTime={{date}}

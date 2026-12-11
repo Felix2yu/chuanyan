@@ -22,11 +22,11 @@ for arg in "$@"; do
   esac
 done
 
-# Vite 的 emptyOutDir 会删掉 internal/static/dist/.keep；补回来避免
+# Vite 的 emptyOutDir 会删掉 internal/static/dist/.gitkeep；补回来避免
 # go:embed 目录为空、以及每次构建后工作区出现一条删除记录。
 stage_only() {
   [ -f internal/static/dist/index.html ] || die "internal/static/dist/index.html 不存在：前端还没构建"
-  touch internal/static/dist/.keep
+  touch internal/static/dist/.gitkeep
 }
 
 if [ "$STAGE_ONLY" -eq 1 ]; then

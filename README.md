@@ -44,7 +44,7 @@ $CHUANYAN_DATA_DIR/
 └── attachments/       # 本地附件原始文件
 ```
 
-- 在线一致性备份（推荐）：`./bin/chuanyan backup > backup.zip`。stdout 只输出 zip 数据，进度与错误走 stderr；容器内用 `docker exec chuanyan /usr/local/bin/chuanyan backup > backup.zip`。导出内容包含 `chuanyan.db`（`VACUUM INTO` 事务一致快照）、`secret.key` 与 `attachments/`；数据库不存在时报错且不创建空库。
+- 在线一致性备份（推荐）：`./bin/chuanyan backup > backup.zip`。stdout 只输出 zip 数据，进度与错误走 stderr；容器内用 `docker exec chuanyan /app/chuanyan backup > backup.zip`。导出内容包含 `chuanyan.db`（`VACUUM INTO` 事务一致快照）、`secret.key` 与 `attachments/`；数据库不存在时报错且不创建空库。
 - 停机一致性备份：停止进程后复制整个数据目录。
 - 手工在线备份：先执行 `sqlite3 chuanyan.db ".backup 'backup.db'"`，再复制 `secret.key` 与 `attachments/`；恢复时替换数据库并删除旧的 `-wal`/`-shm`。
 - 丢失 `secret.key` 会导致已保存的 Webhook 敏感头与 HMAC 签名密钥无法解密；丢失 `attachments/` 会导致附件记录存在但下载 404。
@@ -89,10 +89,10 @@ docker compose ps
 curl --noproxy '*' http://127.0.0.1:8090/healthz
 ```
 
-- 数据卷 `chuanyan-data` 挂载到 `/data`，包含数据库、附件与 `secret.key`；容器重建不会丢失数据。
-- 镜像以非 root 用户（UID 10001）运行，暴露 `8090`，内置 `HEALTHCHECK`。
-- Compose 默认只发布到 `127.0.0.1:8090`。需要外部访问时请在前面加 TLS 反向代理，并设置 `CHUANYAN_BASE_URL=https://你的域名`。
-- 仅构建镜像：`docker build -t chuanyan:local .`。网络受限时可覆盖模块/包镜像源，例如 `docker build --build-arg GOPROXY=https://goproxy.cn,direct --build-arg NPM_REGISTRY=https://registry.npmmirror.com -t chuanyan:local .`；Compose 对应 `CHUANYAN_GOPROXY` 与 `CHUANYAN_NPM_REGISTRY`。
+- 镜像为装配式：`Dockerfile` 只把预编译的 `bin/chuanyan` 装进公共基镜 `ghcr.io/felix2yu/base:alpine-3.24`，不含 Node/Go 工具链；基镜按 `PUID`/`PGID`（默认 `1000:1000`）chown 数据目录后降权 exec。
+- 数据卷 `chuanyan-data` 挂载到 `/app/data`，包含数据库、附件与 `secret.key`；容器重建不会丢失数据。旧版挂载到 `/data` 的卷需手工迁移内容。
+- 容器暴露 `8090`，内置免鉴权 `/healthz` 探活；Compose 默认只发布到 `127.0.0.1:8090`。需要外部访问时请在前面加 TLS 反向代理，并设置 `CHUANYAN_BASE_URL=https://你的域名`。
+- 仅构建镜像：先 `make build` 产出 `bin/chuanyan`，再 `docker build -t chuanyan:local .`（`make docker` 等价于这两步）。跳过前置构建会因 `COPY bin/chuanyan` 找不到文件而失败。
 
 ## 安全边界
 

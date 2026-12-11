@@ -2,7 +2,6 @@
 .gitignore
 .screenshots
 .trae
-bin
 data
 interop
 web/node_modules
