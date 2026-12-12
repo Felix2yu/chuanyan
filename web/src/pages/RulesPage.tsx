@@ -24,6 +24,8 @@ import {
 import { PageHeader } from "../components/PageHeader";
 import { ToastViewport, useToast } from "../components/Toast";
 import { notifyWorkspace } from "../hooks/useEventStream";
+import { useI18n } from "../i18n/I18nProvider";
+import { translate } from "../i18n/messages";
 import { formatRelative } from "../lib/format";
 
 const methodOptions = ["POST", "PUT", "PATCH", "GET", "DELETE"];
@@ -110,13 +112,18 @@ function parseTags(value: string): string[] {
 }
 
 function ruleSummary(rule: Rule): string {
-  if (rule.action_type === "topic") return `转发到主题 #${rule.target_topic}`;
-  if (rule.action_type === "apprise") return `Apprise ${rule.webhook_url}`;
+  if (rule.action_type === "topic") {
+    return translate("rules.summary.topic", { topic: rule.target_topic ?? "" });
+  }
+  if (rule.action_type === "apprise") {
+    return translate("rules.summary.apprise", { url: rule.webhook_url ?? "" });
+  }
   return `${rule.method || "POST"} ${rule.webhook_url}`;
 }
 
 export function RulesPage() {
   const { toast, push } = useToast();
+  const { t } = useI18n();
   const [rules, setRules] = useState<Rule[]>([]);
   const [topics, setTopics] = useState<TopicSummary[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -147,7 +154,7 @@ export function RulesPage() {
       setStatus("ready");
       setError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取规则失败");
+      setError(err instanceof Error ? err.message : t("rules.loadFailed"));
       setStatus("error");
     }
   }, []);
@@ -202,9 +209,9 @@ export function RulesPage() {
 
   const buildPayload = (source: RuleForm, enabled: boolean): RulePayload | string => {
     const name = source.name.trim();
-    if (!name) return "请填写规则名称";
+    if (!name) return t("rules.err.nameRequired");
     const sourcePattern = source.sourcePattern.trim();
-    if (!sourcePattern) return "请填写来源主题模式";
+    if (!sourcePattern) return t("rules.err.sourceRequired");
     const payload: RulePayload = {
       name,
       enabled,
@@ -215,11 +222,15 @@ export function RulesPage() {
     };
     if (source.actionType === "topic") {
       const target = source.targetTopic.trim();
-      if (!target) return "请填写目标主题";
+      if (!target) return t("rules.err.targetRequired");
       payload.target_topic = target;
     } else {
       const url = source.webhookUrl.trim();
-      if (!url) return source.actionType === "apprise" ? "请填写 Apprise 地址" : "请填写 Webhook 地址";
+      if (!url) {
+        return source.actionType === "apprise"
+          ? t("rules.err.appriseRequired")
+          : t("rules.err.webhookRequired");
+      }
       payload.webhook_url = url;
       payload.method = source.actionType === "apprise" ? "POST" : source.method;
     }
@@ -248,9 +259,9 @@ export function RulesPage() {
         const headers: Record<string, string> = {};
         for (const row of source.headerRows) {
           const headerName = row.name.trim();
-          if (!headerName) return "自定义请求头名称不能为空";
+          if (!headerName) return t("rules.err.headerNameRequired");
           if (!row.value || row.value === mask) {
-            return `请求头 ${headerName} 的值需要重新填写，已加密的值无法回显`;
+            return t("rules.err.headerValueRequired", { name: headerName });
           }
           headers[headerName] = row.value;
         }
@@ -272,11 +283,11 @@ export function RulesPage() {
       if (form.id === undefined) await createRule(result);
       else await updateRule(form.id, result);
       setEditorOpen(false);
-      push(form.id === undefined ? "规则已创建" : "规则已保存", "success");
+      push(form.id === undefined ? t("rules.toast.created") : t("rules.toast.saved"), "success");
       await load(true);
       notifyWorkspace();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "保存规则失败");
+      setFormError(err instanceof Error ? err.message : t("rules.toast.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -292,10 +303,10 @@ export function RulesPage() {
     try {
       const updated = await updateRule(rule.id, result);
       setRules((current) => current.map((item) => (item.id === updated.id ? updated : item)));
-      push(updated.enabled ? "规则已启用" : "规则已停用", "success");
+      push(updated.enabled ? t("rules.toast.enabled") : t("rules.toast.disabled"), "success");
       notifyWorkspace();
     } catch (err) {
-      push(err instanceof Error ? err.message : "切换规则状态失败", "danger");
+      push(err instanceof Error ? err.message : t("rules.toast.toggleFailed"), "danger");
     } finally {
       setBusyTarget(null);
     }
@@ -307,18 +318,26 @@ export function RulesPage() {
       const result = await testRuleTarget(rule.id);
       if (result.success) {
         push(
-          `目标测试成功${result.status_code ? ` · HTTP ${result.status_code}` : ""}`,
+          result.status_code
+            ? t("rules.toast.targetOkStatus", { status: result.status_code })
+            : t("rules.toast.targetOk"),
           "success",
         );
-      } else {
+      } else if (result.status_code && result.error) {
         push(
-          `目标测试失败${result.status_code ? ` · HTTP ${result.status_code}` : ""}${result.error ? ` · ${result.error}` : ""}`,
+          t("rules.toast.targetFailDetail", { status: result.status_code, error: result.error }),
           "danger",
         );
+      } else if (result.status_code) {
+        push(t("rules.toast.targetFailStatus", { status: result.status_code }), "danger");
+      } else if (result.error) {
+        push(t("rules.toast.targetError", { error: result.error }), "danger");
+      } else {
+        push(t("rules.toast.targetFail"), "danger");
       }
       await load(true);
     } catch (err) {
-      push(err instanceof Error ? err.message : "目标测试失败", "danger");
+      push(err instanceof Error ? err.message : t("rules.toast.targetFail"), "danger");
     } finally {
       setBusyTarget(null);
     }
@@ -334,7 +353,7 @@ export function RulesPage() {
   const handleTestMatch = async () => {
     if (!testTargetRule) return;
     if (!testForm.topic.trim()) {
-      setTestError("请填写用于测试的主题");
+      setTestError(t("rules.test.topicRequired"));
       return;
     }
     setTesting(true);
@@ -347,7 +366,7 @@ export function RulesPage() {
       });
       setTestResult(result);
     } catch (err) {
-      setTestError(err instanceof Error ? err.message : "测试匹配失败");
+      setTestError(err instanceof Error ? err.message : t("rules.test.failed"));
     } finally {
       setTesting(false);
     }
@@ -358,7 +377,7 @@ export function RulesPage() {
     setForm({
       ...base,
       id: undefined,
-      name: `${rule.name} 副本`.slice(0, 64),
+      name: t("rules.copySuffix", { name: rule.name }).slice(0, 64),
       // 掩码无法还原，复制时清空请求头与签名密钥。
       headerRows: [],
       headersBaseline: "[]",
@@ -390,7 +409,7 @@ export function RulesPage() {
     anchor.download = "chuanyan-rules.json";
     anchor.click();
     URL.revokeObjectURL(url);
-    push("规则已导出（不含加密的请求头与签名密钥）", "success");
+    push(t("rules.toast.exported"), "success");
   };
 
   const handleImport = async () => {
@@ -399,7 +418,7 @@ export function RulesPage() {
     try {
       parsed = JSON.parse(importText);
     } catch {
-      setImportError("不是合法的 JSON");
+      setImportError(t("rules.import.invalidJson"));
       return;
     }
     const list = Array.isArray(parsed)
@@ -408,7 +427,7 @@ export function RulesPage() {
         ? (parsed as { rules: unknown[] }).rules
         : null;
     if (!list) {
-      setImportError('需要规则数组，或 {"rules": [...]} 形式');
+      setImportError(t("rules.import.invalidShape"));
       return;
     }
     setImporting(true);
@@ -416,7 +435,7 @@ export function RulesPage() {
     const failures: string[] = [];
     for (const entry of list) {
       if (!entry || typeof entry !== "object") {
-        failures.push("条目不是对象");
+        failures.push(t("rules.import.notObject"));
         continue;
       }
       const item = entry as Record<string, unknown>;
@@ -434,16 +453,26 @@ export function RulesPage() {
         });
         created++;
       } catch (err) {
-        failures.push(`${String(item.name ?? "未命名")}: ${err instanceof Error ? err.message : "失败"}`);
+        failures.push(
+          `${String(item.name ?? t("rules.import.unnamed"))}: ${
+            err instanceof Error ? err.message : t("rules.import.failed")
+          }`,
+        );
       }
     }
     setImporting(false);
     if (failures.length > 0) {
-      setImportError(`已创建 ${created} 条；失败 ${failures.length} 条：${failures.slice(0, 3).join("；")}`);
+      setImportError(
+        t("rules.import.summary", {
+          created,
+          failed: failures.length,
+          details: failures.slice(0, 3).join("; "),
+        }),
+      );
     } else {
       setImportOpen(false);
       setImportText("");
-      push(`已导入 ${created} 条规则`, "success");
+      push(t("rules.toast.imported", { count: created }), "success");
     }
     await load(true);
     notifyWorkspace();
@@ -454,12 +483,12 @@ export function RulesPage() {
     setDeleting(true);
     try {
       await deleteRule(deleteTarget.id);
-      push(`已删除规则「${deleteTarget.name}」`, "success");
+      push(t("rules.toast.deleted", { name: deleteTarget.name }), "success");
       setDeleteTarget(null);
       await load(true);
       notifyWorkspace();
     } catch (err) {
-      push(err instanceof Error ? err.message : "删除规则失败", "danger");
+      push(err instanceof Error ? err.message : t("rules.toast.deleteFailed"), "danger");
     } finally {
       setDeleting(false);
     }
@@ -468,24 +497,24 @@ export function RulesPage() {
   return (
     <div className="page">
       <PageHeader
-        kicker="RULES"
-        title="规则"
-        description="让一条消息跨过应用边界：匹配来源、优先级与标签，然后转发到主题或调用 Webhook。"
+        kicker={t("rules.eyebrow")}
+        title={t("rules.title")}
+        description={t("rules.description")}
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={rules.length === 0}>
-              导出
+              {t("rules.export")}
             </button>
             <button type="button" className="btn btn-secondary" onClick={() => setImportOpen(true)}>
-              导入
+              {t("rules.import")}
             </button>
             <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={status === "loading"}>
               <RefreshIcon size={16} />
-              刷新
+              {t("common.refresh")}
             </button>
             <button type="button" className="btn btn-primary" onClick={openCreate}>
               <PlusIcon size={16} />
-              新建规则
+              {t("rules.new")}
             </button>
           </>
         }
@@ -493,19 +522,19 @@ export function RulesPage() {
 
       <div className="stat-grid stat-grid--3">
         <div className="stat-card">
-          <span className="mono stat-label">RULES</span>
+          <span className="mono stat-label">{t("rules.stat.rules")}</span>
           <span className="stat-value">{rules.length}</span>
-          <span className="stat-hint">全部转发规则</span>
+          <span className="stat-hint">{t("rules.stat.rulesHint")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">ENABLED</span>
+          <span className="mono stat-label">{t("rules.stat.enabled")}</span>
           <span className="stat-value">{enabledCount}</span>
-          <span className="stat-hint">正在监听来源消息</span>
+          <span className="stat-hint">{t("rules.stat.enabledHint")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">OUTBOUND</span>
+          <span className="mono stat-label">{t("rules.stat.outbound")}</span>
           <span className="stat-value">{rules.filter((rule) => rule.action_type !== "topic").length}</span>
-          <span className="stat-hint">Webhook 与 Apprise</span>
+          <span className="stat-hint">{t("rules.stat.outboundHint")}</span>
         </div>
       </div>
 
@@ -529,11 +558,11 @@ export function RulesPage() {
               <BranchIcon size={24} />
             </span>
           </div>
-          <h2>还没有转发规则</h2>
-          <p>创建一条规则，把某个主题的信号复制到另一个主题，或推送到你的 Webhook。</p>
+          <h2>{t("rules.empty.title")}</h2>
+          <p>{t("rules.empty.body")}</p>
           <div className="empty-actions">
             <button type="button" className="btn btn-primary" onClick={openCreate}>
-              新建第一条规则
+              {t("rules.empty.action")}
             </button>
           </div>
         </section>
@@ -546,10 +575,14 @@ export function RulesPage() {
                   <span className={`status-dot${rule.enabled ? " is-live" : ""}`} />
                   <h3>{rule.name}</h3>
                   <span className={`badge status-badge ${rule.enabled ? "is-success" : "is-idle"}`}>
-                    {rule.enabled ? "已启用" : "已停用"}
+                    {rule.enabled ? t("rules.enabled") : t("rules.disabled")}
                   </span>
                   <span className={`chip mono action-chip is-${rule.action_type}`}>
-                    {rule.action_type === "topic" ? "TOPIC" : rule.action_type === "apprise" ? "APPRISE" : "WEBHOOK"}
+                    {rule.action_type === "topic"
+                      ? t("rules.kind.topic")
+                      : rule.action_type === "apprise"
+                        ? t("rules.kind.apprise")
+                        : t("rules.kind.webhook")}
                   </span>
                 </div>
                 <p className="rule-flow">
@@ -558,7 +591,9 @@ export function RulesPage() {
                   <span className="mono">{rule.action_type === "topic" ? `#${rule.target_topic}` : ruleSummary(rule)}</span>
                 </p>
                 <div className="rule-meta">
-                  <span className="meta-inline">最低优先级 P{rule.min_priority}</span>
+                  <span className="meta-inline">
+                    {t("rules.minPriority", { priority: rule.min_priority })}
+                  </span>
                   {rule.required_tags.length > 0 ? (
                     rule.required_tags.map((tag) => (
                       <span key={tag} className="tag-chip">
@@ -566,14 +601,18 @@ export function RulesPage() {
                       </span>
                     ))
                   ) : (
-                    <span className="meta-inline">不限标签</span>
+                    <span className="meta-inline">{t("rules.anyTags")}</span>
                   )}
-                  {rule.headers_configured && <span className="chip mono">敏感头已加密</span>}
-                  <span className="meta-inline">更新于 {formatRelative(rule.updated_at)}</span>
+                  {rule.headers_configured && (
+                    <span className="chip mono">{t("rules.encryptedHeaders")}</span>
+                  )}
+                  <span className="meta-inline">
+                    {t("rules.updatedAt", { time: formatRelative(rule.updated_at) })}
+                  </span>
                 </div>
               </div>
               <div className="rule-actions">
-                <label className="switch" title={rule.enabled ? "停用规则" : "启用规则"}>
+                <label className="switch" title={rule.enabled ? t("rules.toggle.disable") : t("rules.toggle.enable")}>
                   <input
                     type="checkbox"
                     checked={rule.enabled}
@@ -583,10 +622,12 @@ export function RulesPage() {
                   <span className="switch-track" aria-hidden="true">
                     <span className="switch-thumb" />
                   </span>
-                  <span className="switch-label">{rule.enabled ? "启用" : "停用"}</span>
+                  <span className="switch-label">
+                    {rule.enabled ? t("rules.toggleLabel.enabled") : t("rules.toggleLabel.disabled")}
+                  </span>
                 </label>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => openTestMatch(rule)}>
-                  测试匹配
+                  {t("rules.testMatch")}
                 </button>
                 <button
                   type="button"
@@ -595,20 +636,20 @@ export function RulesPage() {
                   disabled={busyTarget === rule.id}
                 >
                   <PlayIcon size={14} />
-                  测试目标
+                  {t("rules.testTarget")}
                 </button>
-                <button type="button" className="icon-button" onClick={() => openCopy(rule)} aria-label="复制规则" title="复制规则">
+                <button type="button" className="icon-button" onClick={() => openCopy(rule)} aria-label={t("rules.copy")} title={t("rules.copy")}>
                   <CopyIcon size={16} />
                 </button>
-                <button type="button" className="icon-button" onClick={() => openEdit(rule)} aria-label="编辑规则" title="编辑规则">
+                <button type="button" className="icon-button" onClick={() => openEdit(rule)} aria-label={t("rules.edit")} title={t("rules.edit")}>
                   <PencilIcon size={16} />
                 </button>
                 <button
                   type="button"
                   className="icon-button icon-danger"
                   onClick={() => setDeleteTarget(rule)}
-                  aria-label="删除规则"
-                  title="删除规则"
+                  aria-label={t("rules.delete")}
+                  title={t("rules.delete")}
                 >
                   <TrashIcon size={16} />
                 </button>
@@ -620,17 +661,25 @@ export function RulesPage() {
 
       <Dialog
         open={editorOpen}
-        eyebrow={form.id === undefined ? "NEW RULE" : "EDIT RULE"}
-        title={form.id === undefined ? "新建转发规则" : `编辑 · ${form.name || "规则"}`}
-        description="规则在消息提交后异步执行，不会拖慢发布响应。"
+        eyebrow={form.id === undefined ? t("rules.editor.newEyebrow") : t("rules.editor.editEyebrow")}
+        title={
+          form.id === undefined
+            ? t("rules.editor.newTitle")
+            : t("rules.editor.editTitle", { name: form.name || t("rules.title") })
+        }
+        description={t("rules.editor.description")}
         onClose={() => (saving ? undefined : setEditorOpen(false))}
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setEditorOpen(false)} disabled={saving}>
-              取消
+              {t("common.cancel")}
             </button>
             <button type="button" className="btn btn-primary" onClick={() => void handleSave()} disabled={saving}>
-              {saving ? "保存中…" : form.id === undefined ? "创建规则" : "保存规则"}
+              {saving
+                ? t("common.saving")
+                : form.id === undefined
+                  ? t("rules.editor.create")
+                  : t("rules.editor.save")}
             </button>
           </>
         }
@@ -638,12 +687,12 @@ export function RulesPage() {
         <div className="form-grid">
           <div className="form-row">
             <label className="field">
-              <span className="field-label">规则名称</span>
+              <span className="field-label">{t("rules.editor.name")}</span>
               <input
                 className="input"
                 value={form.name}
                 maxLength={64}
-                placeholder="例如：构建失败告警"
+                placeholder={t("rules.editor.namePlaceholder")}
                 onChange={(event) => patchForm({ name: event.target.value })}
               />
             </label>
@@ -653,23 +702,23 @@ export function RulesPage() {
                 checked={form.enabled}
                 onChange={(event) => patchForm({ enabled: event.target.checked })}
               />
-              创建后立即启用
+              {t("rules.editor.enableNow")}
             </label>
           </div>
 
           <div className="form-row">
             <label className="field">
-              <span className="field-label">来源主题模式</span>
+              <span className="field-label">{t("rules.editor.source")}</span>
               <input
                 className="input"
                 value={form.sourcePattern}
-                placeholder="alerts-* 或 service-build"
+                placeholder={t("rules.editor.sourcePlaceholder")}
                 onChange={(event) => patchForm({ sourcePattern: event.target.value })}
               />
-              <span className="field-hint">支持精确名称或末尾通配符，如 alerts-*。</span>
+              <span className="field-hint">{t("rules.editor.sourceHint")}</span>
             </label>
             <label className="field">
-              <span className="field-label">最低优先级</span>
+              <span className="field-label">{t("rules.editor.minPriority")}</span>
               <select
                 className="input"
                 value={form.minPriority}
@@ -677,7 +726,7 @@ export function RulesPage() {
               >
                 {[1, 2, 3, 4, 5].map((value) => (
                   <option key={value} value={value}>
-                    P{value} 及以上
+                    {t("rules.editor.minPriorityOption", { value })}
                   </option>
                 ))}
               </select>
@@ -685,19 +734,19 @@ export function RulesPage() {
           </div>
 
           <label className="field">
-            <span className="field-label">必需标签</span>
+            <span className="field-label">{t("rules.editor.tags")}</span>
             <input
               className="input"
               value={form.tags}
-              placeholder="deploy, critical（留空表示不限制）"
+              placeholder={t("rules.editor.tagsPlaceholder")}
               onChange={(event) => patchForm({ tags: event.target.value })}
             />
-            <span className="field-hint">多个标签之间是 AND 关系，必须全部命中。</span>
+            <span className="field-hint">{t("rules.editor.tagsHint")}</span>
           </label>
 
           <div className="field">
-            <span className="field-label">去向</span>
-            <div className="segmented" role="tablist" aria-label="规则动作类型">
+            <span className="field-label">{t("rules.editor.destination")}</span>
+            <div className="segmented" role="tablist" aria-label={t("rules.editor.actionAria")}>
               <button
                 type="button"
                 role="tab"
@@ -705,7 +754,7 @@ export function RulesPage() {
                 className={`segment${form.actionType === "webhook" ? " is-active" : ""}`}
                 onClick={() => patchForm({ actionType: "webhook" })}
               >
-                调用 Webhook
+                {t("rules.editor.actionWebhook")}
               </button>
               <button
                 type="button"
@@ -714,7 +763,7 @@ export function RulesPage() {
                 className={`segment${form.actionType === "apprise" ? " is-active" : ""}`}
                 onClick={() => patchForm({ actionType: "apprise" })}
               >
-                调用 Apprise
+                {t("rules.editor.actionApprise")}
               </button>
               <button
                 type="button"
@@ -723,14 +772,14 @@ export function RulesPage() {
                 className={`segment${form.actionType === "topic" ? " is-active" : ""}`}
                 onClick={() => patchForm({ actionType: "topic" })}
               >
-                转发到主题
+                {t("rules.editor.actionTopic")}
               </button>
             </div>
           </div>
 
           {form.actionType === "topic" ? (
             <label className="field">
-              <span className="field-label">目标主题</span>
+              <span className="field-label">{t("rules.editor.targetTopic")}</span>
               <input
                 className="input"
                 list="chuanyan-rule-topics"
@@ -748,7 +797,11 @@ export function RulesPage() {
             <>
               <div className="form-row rule-webhook-row">
                 <label className="field">
-                  <span className="field-label">{form.actionType === "apprise" ? "Apprise API 地址" : "Webhook 地址"}</span>
+                  <span className="field-label">
+                    {form.actionType === "apprise"
+                      ? t("rules.editor.appriseUrl")
+                      : t("rules.editor.webhookUrl")}
+                  </span>
                   <input
                     className="input"
                     value={form.webhookUrl}
@@ -762,7 +815,7 @@ export function RulesPage() {
                 </label>
                 {form.actionType === "webhook" && (
                   <label className="field">
-                    <span className="field-label">方法</span>
+                    <span className="field-label">{t("rules.editor.method")}</span>
                     <select
                       className="input"
                       value={form.method}
@@ -780,14 +833,14 @@ export function RulesPage() {
 
               <div className="field">
                 <div className="header-head">
-                  <span className="field-label">自定义请求头</span>
+                  <span className="field-label">{t("rules.editor.headers")}</span>
                   <button type="button" className="text-button" onClick={addHeader}>
                     <PlusIcon size={14} />
-                    添加请求头
+                    {t("rules.editor.addHeader")}
                   </button>
                 </div>
                 {form.headerRows.length === 0 ? (
-                  <p className="field-hint">没有自定义请求头。Content-Type 等保留头由服务端设置。</p>
+                  <p className="field-hint">{t("rules.editor.noHeaders")}</p>
                 ) : (
                   <div className="header-rows">
                     {form.headerRows.map((row) => (
@@ -795,15 +848,21 @@ export function RulesPage() {
                         <input
                           className="input"
                           value={row.name}
-                          placeholder="Authorization"
-                          aria-label="请求头名称"
+                          placeholder={t("rules.editor.headerNamePlaceholder")}
+                          aria-label={t("rules.editor.headers")}
                           onChange={(event) => updateHeader(row.key, { name: event.target.value })}
                         />
                         <input
                           className="input"
                           value={row.value}
-                          placeholder={row.masked ? "重新填写以替换" : "值"}
-                          aria-label={`${row.name || "请求头"}的值`}
+                          placeholder={
+                            row.masked
+                              ? t("rules.editor.headerMaskedPlaceholder")
+                              : t("rules.editor.headerValuePlaceholder")
+                          }
+                          aria-label={t("rules.editor.headerValueAria", {
+                            name: row.name || t("rules.editor.headers"),
+                          })}
                           // 掩码只作占位语义：聚焦时全选，输入即整体替换，避免拼出“掩码+字符”的假值。
                           onFocus={(event) => {
                             if (row.masked) event.currentTarget.select();
@@ -816,7 +875,7 @@ export function RulesPage() {
                           type="button"
                           className="icon-button icon-danger"
                           onClick={() => removeHeader(row.key)}
-                          aria-label="删除请求头"
+                          aria-label={t("rules.editor.deleteHeader")}
                         >
                           <TrashIcon size={15} />
                         </button>
@@ -827,7 +886,7 @@ export function RulesPage() {
                 {form.headerRows.some((row) => row.masked) && (
                   <p className="form-notice">
                     <CopyIcon size={15} />
-                    已加密的请求头只回显名称。修改请求头时，需要重新填写这些值；保持列表不变则沿用原值。
+                    {t("rules.editor.maskedNotice")}
                   </p>
                 )}
                 {form.headerRows.length > 0 && (
@@ -837,28 +896,29 @@ export function RulesPage() {
                       checked={form.clearHeaders}
                       onChange={(event) => patchForm({ clearHeaders: event.target.checked })}
                     />
-                    保存时清空全部自定义请求头
+                    {t("rules.editor.clearHeaders")}
                   </label>
                 )}
-                {headersDirty && <span className="field-hint">保存时会替换请求头集合。</span>}
+                {headersDirty && <span className="field-hint">{t("rules.editor.headersDirty")}</span>}
               </div>
 
               {form.actionType === "webhook" && (
               <div className="field">
-                <span className="field-label">出站签名密钥（HMAC-SHA256）</span>
+                <span className="field-label">{t("rules.editor.signing")}</span>
                 <input
                   className="input"
                   type="password"
                   autoComplete="new-password"
                   value={form.signingSecret}
-                  placeholder={form.signingConfigured ? "留空保持原密钥，输入则替换" : "16-256 个字符，留空则不签名"}
-                  aria-label="出站签名密钥"
+                  placeholder={
+                    form.signingConfigured
+                      ? t("rules.editor.signingExisting")
+                      : t("rules.editor.signingNew")
+                  }
+                  aria-label={t("rules.editor.signingAria")}
                   onChange={(event) => patchForm({ signingSecret: event.target.value, clearSigningSecret: false })}
                 />
-                <span className="field-hint">
-                  设置后 Webhook 请求会附带 X-Chuanyan-Timestamp 与 X-Chuanyan-Signature；
-                  密钥加密存储，不会回显。
-                </span>
+                <span className="field-hint">{t("rules.editor.signingHint")}</span>
                 {form.signingConfigured && (
                   <label className="checkbox-field">
                     <input
@@ -868,7 +928,7 @@ export function RulesPage() {
                         patchForm({ clearSigningSecret: event.target.checked, signingSecret: "" })
                       }
                     />
-                    保存时清除签名密钥（停止签名）
+                    {t("rules.editor.clearSigning")}
                   </label>
                 )}
               </div>
@@ -882,25 +942,25 @@ export function RulesPage() {
 
       <Dialog
         open={Boolean(testTargetRule)}
-        eyebrow="TEST MATCH"
-        title={`测试匹配 · ${testTargetRule?.name ?? ""}`}
-        description="用一个候选消息检查条件是否命中；不会真的投递。"
+        eyebrow={t("rules.test.eyebrow")}
+        title={t("rules.test.title", { name: testTargetRule?.name ?? "" })}
+        description={t("rules.test.description")}
         onClose={() => setTestTargetRule(null)}
         size="sm"
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setTestTargetRule(null)}>
-              关闭
+              {t("rules.test.close")}
             </button>
             <button type="button" className="btn btn-primary" onClick={() => void handleTestMatch()} disabled={testing}>
-              {testing ? "测试中…" : "开始测试"}
+              {testing ? t("rules.test.running") : t("rules.test.start")}
             </button>
           </>
         }
       >
         <div className="form-grid">
           <label className="field">
-            <span className="field-label">候选主题</span>
+            <span className="field-label">{t("rules.test.topic")}</span>
             <input
               className="input"
               list="chuanyan-rule-topics"
@@ -911,7 +971,7 @@ export function RulesPage() {
           </label>
           <div className="form-row">
             <label className="field">
-              <span className="field-label">优先级</span>
+              <span className="field-label">{t("rules.test.priority")}</span>
               <select
                 className="input"
                 value={testForm.priority}
@@ -927,7 +987,7 @@ export function RulesPage() {
               </select>
             </label>
             <label className="field">
-              <span className="field-label">标签</span>
+              <span className="field-label">{t("rules.test.tags")}</span>
               <input
                 className="input"
                 value={testForm.tags}
@@ -938,8 +998,8 @@ export function RulesPage() {
           </div>
           {testResult && (
             <div className={`test-result${testResult.matched ? " is-matched" : " is-missed"}`}>
-              <strong>{testResult.matched ? "条件命中" : "条件未命中"}</strong>
-              <p>{testResult.reason || "服务端未返回原因"}</p>
+              <strong>{testResult.matched ? t("rules.test.matched") : t("rules.test.missed")}</strong>
+              <p>{testResult.reason || t("rules.test.noReason")}</p>
             </div>
           )}
           {testError && <p className="form-error">{testError}</p>}
@@ -948,28 +1008,28 @@ export function RulesPage() {
 
       <Dialog
         open={importOpen}
-        eyebrow="IMPORT RULES"
-        title="导入规则"
-        description={'粘贴导出的 JSON（数组或 {"rules": [...]}）。不含加密请求头与签名密钥，导入后需要重新填写。'}
+        eyebrow={t("rules.import.eyebrow")}
+        title={t("rules.import.title")}
+        description={t("rules.import.description")}
         onClose={() => (importing ? undefined : setImportOpen(false))}
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setImportOpen(false)} disabled={importing}>
-              取消
+              {t("common.cancel")}
             </button>
             <button type="button" className="btn btn-primary" onClick={() => void handleImport()} disabled={importing || !importText.trim()}>
-              {importing ? "导入中…" : "导入"}
+              {importing ? t("rules.import.running") : t("rules.import")}
             </button>
           </>
         }
       >
         <label className="field">
-          <span className="field-label">规则 JSON</span>
+          <span className="field-label">{t("rules.import.label")}</span>
           <textarea
             className="input mono"
             rows={10}
             value={importText}
-            placeholder={'{"rules": [{"name": "转发", "source_pattern": "alerts", "action_type": "topic", "target_topic": "digest"}]}'}
+            placeholder={'{"rules": [{"name": "forward", "source_pattern": "alerts", "action_type": "topic", "target_topic": "digest"}]}'}
             onChange={(event) => setImportText(event.target.value)}
           />
         </label>
@@ -978,10 +1038,10 @@ export function RulesPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        eyebrow="DELETE RULE"
-        title={`删除「${deleteTarget?.name ?? ""}」？`}
-        description="删除后不再匹配新消息，已有投递记录会保留用于排查。此操作不可撤销。"
-        confirmLabel="删除规则"
+        eyebrow={t("rules.delete.eyebrow")}
+        title={t("rules.delete.title", { name: deleteTarget?.name ?? "" })}
+        description={t("rules.delete.body")}
+        confirmLabel={t("rules.delete.confirm")}
         danger
         busy={deleting}
         onCancel={() => setDeleteTarget(null)}

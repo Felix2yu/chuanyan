@@ -10,21 +10,31 @@ import {
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ThemeAccent = "ember" | "amber" | "teal" | "indigo";
+export type FontSize = "small" | "medium" | "large";
+export type FontFamily = "sans" | "serif";
 export type ResolvedTheme = "light" | "dark";
 
 interface ThemeContextValue {
   mode: ThemeMode;
   accent: ThemeAccent;
+  fontSize: FontSize;
+  fontFamily: FontFamily;
   resolved: ResolvedTheme;
   setMode: (mode: ThemeMode) => void;
   setAccent: (accent: ThemeAccent) => void;
+  setFontSize: (size: FontSize) => void;
+  setFontFamily: (family: FontFamily) => void;
 }
 
 const MODE_KEY = "chuanyan.theme.mode";
 const ACCENT_KEY = "chuanyan.theme.accent";
+const FONT_SIZE_KEY = "chuanyan.theme.fontSize";
+const FONT_FAMILY_KEY = "chuanyan.theme.fontFamily";
 
 const modes: ThemeMode[] = ["system", "light", "dark"];
 const accents: ThemeAccent[] = ["ember", "amber", "teal", "indigo"];
+const fontSizes: FontSize[] = ["small", "medium", "large"];
+const fontFamilies: FontFamily[] = ["sans", "serif"];
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
@@ -46,14 +56,39 @@ function readAccent(): ThemeAccent {
   }
 }
 
+function readFontSize(): FontSize {
+  try {
+    const value = localStorage.getItem(FONT_SIZE_KEY) as FontSize | null;
+    return value && fontSizes.includes(value) ? value : "medium";
+  } catch {
+    return "medium";
+  }
+}
+
+function readFontFamily(): FontFamily {
+  try {
+    const value = localStorage.getItem(FONT_FAMILY_KEY) as FontFamily | null;
+    return value && fontFamilies.includes(value) ? value : "sans";
+  } catch {
+    return "sans";
+  }
+}
+
 function prefersDark(): boolean {
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-function applyTheme(resolved: ResolvedTheme, accent: ThemeAccent) {
+function applyTheme(
+  resolved: ResolvedTheme,
+  accent: ThemeAccent,
+  fontSize: FontSize,
+  fontFamily: FontFamily,
+) {
   const root = document.documentElement;
   root.dataset.theme = resolved;
   root.dataset.accent = accent;
+  root.dataset.fontSize = fontSize;
+  root.dataset.font = fontFamily;
   root.style.colorScheme = resolved;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
@@ -64,6 +99,8 @@ function applyTheme(resolved: ResolvedTheme, accent: ThemeAccent) {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setModeState] = useState<ThemeMode>(readMode);
   const [accent, setAccentState] = useState<ThemeAccent>(readAccent);
+  const [fontSize, setFontSizeState] = useState<FontSize>(readFontSize);
+  const [fontFamily, setFontFamilyState] = useState<FontFamily>(readFontFamily);
   const [systemDark, setSystemDark] = useState(prefersDark);
 
   const resolved: ResolvedTheme = mode === "system" ? (systemDark ? "dark" : "light") : mode;
@@ -76,8 +113,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    applyTheme(resolved, accent);
-  }, [resolved, accent]);
+    applyTheme(resolved, accent, fontSize, fontFamily);
+  }, [resolved, accent, fontSize, fontFamily]);
 
   const setMode = useCallback((next: ThemeMode) => {
     setModeState(next);
@@ -97,9 +134,37 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setFontSize = useCallback((next: FontSize) => {
+    setFontSizeState(next);
+    try {
+      localStorage.setItem(FONT_SIZE_KEY, next);
+    } catch {
+      // 同上。
+    }
+  }, []);
+
+  const setFontFamily = useCallback((next: FontFamily) => {
+    setFontFamilyState(next);
+    try {
+      localStorage.setItem(FONT_FAMILY_KEY, next);
+    } catch {
+      // 同上。
+    }
+  }, []);
+
   const value = useMemo<ThemeContextValue>(
-    () => ({ mode, accent, resolved, setMode, setAccent }),
-    [mode, accent, resolved, setMode, setAccent],
+    () => ({
+      mode,
+      accent,
+      fontSize,
+      fontFamily,
+      resolved,
+      setMode,
+      setAccent,
+      setFontSize,
+      setFontFamily,
+    }),
+    [mode, accent, fontSize, fontFamily, resolved, setMode, setAccent, setFontSize, setFontFamily],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

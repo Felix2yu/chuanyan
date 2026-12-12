@@ -10,6 +10,7 @@ import {
 
 import { ApiError, apiRequest } from "../api/client";
 import type { LoginResponse, MeResponse, SessionUser } from "../api/types";
+import { translate } from "../i18n/messages";
 
 type AuthStatus = "loading" | "authenticated" | "anonymous" | "error";
 
@@ -29,7 +30,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 function mapUser(me: MeResponse): SessionUser {
   return {
-    name: me.name || "管理员",
+    name: me.name || translate("auth.defaultAdmin"),
     isAdmin: Boolean(me.is_admin),
     permissions: Array.isArray(me.permissions) ? me.permissions : [],
     topicPatterns: Array.isArray(me.topic_patterns) ? me.topic_patterns : [],
@@ -58,7 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setState({
         status: "error",
         user: null,
-        error: error instanceof Error ? error.message : "无法读取登录状态",
+        error: error instanceof Error ? error.message : translate("auth.sessionFailed"),
       });
     }
   }, []);

@@ -1,5 +1,6 @@
 // 时间、体积与附件的展示辅助：保持列表紧凑，同时保留可读的绝对时间。
 import emojiMap from "./emojisMapped";
+import { getLang, translate } from "../i18n/messages";
 
 const minute = 60;
 const hour = 60 * minute;
@@ -29,16 +30,18 @@ export function formatAbsolute(unix: number): string {
 /** 相对时间：刚刚 / N 分钟前 / 今天 HH:mm / 昨天 HH:mm / MM-DD / YYYY-MM-DD。 */
 export function formatRelative(unix: number, now = Date.now()): string {
   const seconds = Math.floor(now / 1000) - unix;
-  if (seconds < 45) return "刚刚";
-  if (seconds < hour) return `${Math.max(1, Math.floor(seconds / minute))} 分钟前`;
+  if (seconds < 45) return translate("format.justNow");
+  if (seconds < hour) {
+    return translate("format.minutesAgo", { value: Math.max(1, Math.floor(seconds / minute)) });
+  }
   const date = toDate(unix);
   const today = new Date(now);
   const sameDay =
     date.getFullYear() === today.getFullYear() &&
     date.getMonth() === today.getMonth() &&
     date.getDate() === today.getDate();
-  if (sameDay) return `今天 ${formatClock(unix)}`;
-  if (seconds < 2 * day) return `昨天 ${formatClock(unix)}`;
+  if (sameDay) return translate("format.today", { time: formatClock(unix) });
+  if (seconds < 2 * day) return translate("format.yesterday", { time: formatClock(unix) });
   if (date.getFullYear() === today.getFullYear()) {
     return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
@@ -47,11 +50,11 @@ export function formatRelative(unix: number, now = Date.now()): string {
 
 /** 转为 “2 小时 / 3 天” 之类的可读时长。 */
 export function formatDuration(seconds: number): string {
-  if (seconds <= 0) return "不限";
-  if (seconds < minute) return `${seconds} 秒`;
-  if (seconds < hour) return `${Math.round(seconds / minute)} 分钟`;
-  if (seconds < day) return `${Math.round(seconds / hour)} 小时`;
-  return `${Math.round(seconds / day)} 天`;
+  if (seconds <= 0) return translate("format.unlimited");
+  if (seconds < minute) return translate("format.seconds", { value: seconds });
+  if (seconds < hour) return translate("format.minutes", { value: Math.round(seconds / minute) });
+  if (seconds < day) return translate("format.hours", { value: Math.round(seconds / hour) });
+  return translate("format.days", { value: Math.round(seconds / day) });
 }
 
 export function formatBytes(bytes: number | undefined): string {
@@ -69,7 +72,7 @@ export function formatBytes(bytes: number | undefined): string {
 
 export function formatNumber(value: number | undefined): string {
   if (value === undefined || value === null) return "—";
-  return value.toLocaleString("zh-CN");
+  return value.toLocaleString(getLang() === "en" ? "en-US" : "zh-CN");
 }
 
 /** 附件可能带有发布时的绝对地址；同源部署时只取路径，避免反代下主机不一致。 */

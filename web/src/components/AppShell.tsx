@@ -1,8 +1,11 @@
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthProvider";
+import { useI18n } from "../i18n/I18nProvider";
+import { LanguageSwitch } from "../i18n/LanguageSwitch";
+import type { MessageKey } from "../i18n/messages";
 import { WorkspaceProvider, useWorkspace, type HealthStatus } from "../hooks/useWorkspace";
-import { ThemeQuickToggle, AppearancePanel } from "./ThemeControls";
+import { ThemeQuickToggle } from "./ThemeControls";
 import {
   BranchIcon,
   HashIcon,
@@ -14,32 +17,31 @@ import {
   SlidersIcon,
 } from "./Icons";
 
-const navItems = [
-  { to: "/inbox", label: "收件箱", kicker: "INBOX", icon: InboxIcon, unread: true },
-  { to: "/topics", label: "主题", kicker: "TOPICS", icon: HashIcon, unread: false },
-  { to: "/rules", label: "规则", kicker: "RULES", icon: BranchIcon, unread: false },
-  { to: "/deliveries", label: "投递", kicker: "DELIVERIES", icon: SendIcon, unread: false },
-  { to: "/tokens", label: "令牌", kicker: "TOKENS", icon: KeyIcon, unread: false },
-  { to: "/settings", label: "设置", kicker: "SETTINGS", icon: SlidersIcon, unread: false },
+const navItems: Array<{
+  to: string;
+  labelKey: MessageKey;
+  icon: typeof InboxIcon;
+  unread: boolean;
+}> = [
+  { to: "/inbox", labelKey: "nav.inbox", icon: InboxIcon, unread: true },
+  { to: "/topics", labelKey: "nav.topics", icon: HashIcon, unread: false },
+  { to: "/rules", labelKey: "nav.rules", icon: BranchIcon, unread: false },
+  { to: "/deliveries", labelKey: "nav.deliveries", icon: SendIcon, unread: false },
+  { to: "/tokens", labelKey: "nav.tokens", icon: KeyIcon, unread: false },
+  { to: "/settings", labelKey: "nav.settings", icon: SlidersIcon, unread: false },
 ];
 
-const mobileNav = navItems.filter((item) =>
-  ["/inbox", "/topics", "/rules", "/deliveries", "/tokens", "/settings"].includes(item.to),
-);
+const mobileNav = navItems;
 
-const pageMeta = [
-  { to: "/inbox", kicker: "INBOX", title: "收件箱" },
-  { to: "/topics", kicker: "TOPICS", title: "主题" },
-  { to: "/rules", kicker: "RULES", title: "规则" },
-  { to: "/deliveries", kicker: "DELIVERIES", title: "投递" },
-  { to: "/tokens", kicker: "TOKENS", title: "令牌" },
-  { to: "/settings", kicker: "SETTINGS", title: "设置" },
-];
+const pageMeta: Array<{ to: string; titleKey: MessageKey }> = navItems.map((item) => ({
+  to: item.to,
+  titleKey: item.labelKey,
+}));
 
-const healthLabels: Record<HealthStatus, string> = {
-  checking: "连接中",
-  online: "服务在线",
-  offline: "连接中断",
+const healthLabels: Record<HealthStatus, MessageKey> = {
+  checking: "health.checking",
+  online: "health.online",
+  offline: "health.offline",
 };
 
 function formatCount(value: number | null | undefined): string {
@@ -47,11 +49,10 @@ function formatCount(value: number | null | undefined): string {
   return value > 99 ? "99+" : String(value);
 }
 
-function resolveMeta(pathname: string) {
+function resolveMeta(pathname: string): { titleKey: MessageKey } {
   return (
     pageMeta.find((item) => pathname === item.to || pathname.startsWith(`${item.to}/`)) ?? {
-      kicker: "SIGNAL",
-      title: "传言",
+      titleKey: "nav.brandRoot",
     }
   );
 }
@@ -68,26 +69,28 @@ function AppFrame() {
   const location = useLocation();
   const { user, logout } = useAuth();
   const { overview, health } = useWorkspace();
+  const { t } = useI18n();
   const unread = overview.data?.unread ?? null;
   const meta = resolveMeta(location.pathname);
-  const initial = user?.name?.trim().slice(0, 1).toUpperCase() || "传";
+  const initial =
+    user?.name?.trim().slice(0, 1).toUpperCase() || t("app.name").slice(0, 1).toUpperCase();
 
   return (
     <div className="app-frame">
       <a className="skip-link" href="#main">
-        跳到主要内容
+        {t("nav.skip")}
       </a>
 
       <aside className="sidebar">
         <div className="brand">
           <SignalMark />
           <div className="brand-copy">
-            <span className="brand-name">传言</span>
-            <span className="mono brand-sub">CHUANYAN · SIGNAL DESK</span>
+            <span className="brand-name">{t("app.name")}</span>
+            <span className="mono brand-sub">{t("brand.subtitle")}</span>
           </div>
         </div>
 
-        <nav className="side-nav" aria-label="主导航">
+        <nav className="side-nav" aria-label={t("nav.main")}>
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -99,10 +102,7 @@ function AppFrame() {
                 <span className="nav-icon">
                   <Icon size={18} />
                 </span>
-                <span className="nav-copy">
-                  <span className="nav-label">{item.label}</span>
-                  <span className="mono nav-kicker">{item.kicker}</span>
-                </span>
+                <span className="nav-label">{t(item.labelKey)}</span>
                 {item.unread && unread !== null && unread > 0 && (
                   <span className="nav-badge">{formatCount(unread)}</span>
                 )}
@@ -112,25 +112,30 @@ function AppFrame() {
         </nav>
 
         <div className="sidebar-bottom">
-          <div className={`connection-row is-${health}`} title={healthLabels[health]}>
+          <div className={`connection-row is-${health}`} title={t(healthLabels[health])}>
             <span className="status-dot" />
-            <span>{healthLabels[health]}</span>
-            <span className="mono connection-code">
-              {health === "online" ? "LIVE" : health === "checking" ? "SYNC" : "OFF"}
-            </span>
+            <span>{t(healthLabels[health])}</span>
           </div>
 
-          <AppearancePanel compact />
+          <LanguageSwitch compact />
 
           <div className="user-card">
             <span className="avatar" aria-hidden="true">
               {initial}
             </span>
             <span className="user-copy">
-              <span className="user-name">{user?.name || "管理员"}</span>
-              <span className="mono user-role">{user?.isAdmin ? "ADMIN" : "MEMBER"}</span>
+              <span className="user-name">{user?.name || t("auth.defaultAdmin")}</span>
+              <span className="mono user-role">
+                {user?.isAdmin ? t("user.admin") : t("user.member")}
+              </span>
             </span>
-            <button type="button" className="icon-button" onClick={() => void logout()} title="退出登录" aria-label="退出登录">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => void logout()}
+              title={t("user.logout")}
+              aria-label={t("user.logout")}
+            >
               <LogOutIcon size={17} />
             </button>
           </div>
@@ -142,34 +147,39 @@ function AppFrame() {
           <div className="topbar-title">
             <div className="topbar-brand-mobile">
               <SignalMark />
-              <span className="brand-name">传言</span>
+              <span className="brand-name">{t("app.name")}</span>
             </div>
-            <nav className="topbar-breadcrumb" aria-label="当前位置">
-              <span className="crumb-root">传言</span>
+            <nav className="topbar-breadcrumb" aria-label={t("nav.current")}>
+              <span className="crumb-root">{t("nav.brandRoot")}</span>
               <span className="crumb-sep" aria-hidden="true">
                 /
               </span>
-              <span className="mono crumb-current">{meta.kicker}</span>
+              <span className="crumb-current">{t(meta.titleKey)}</span>
             </nav>
           </div>
 
           <div className="topbar-actions">
-            <Link to="/inbox" className="unread-pill" aria-label={`未读消息 ${formatCount(unread)} 条`}>
+            <Link
+              to="/inbox"
+              className="unread-pill"
+              aria-label={t("user.unreadAria", { count: formatCount(unread) })}
+            >
               <InboxIcon size={15} />
               <span className="unread-count">{formatCount(unread)}</span>
-              <span className="unread-label">未读</span>
+              <span className="unread-label">{t("user.unread")}</span>
             </Link>
-            <span className={`connection-chip is-${health}`} title={healthLabels[health]}>
+            <span className={`connection-chip is-${health}`} title={t(healthLabels[health])}>
               <span className="status-dot" />
-              <span className="connection-text">{healthLabels[health]}</span>
+              <span className="connection-text">{t(healthLabels[health])}</span>
             </span>
+            <LanguageSwitch compact />
             <ThemeQuickToggle />
             <button
               type="button"
               className="icon-button mobile-only"
               onClick={() => void logout()}
-              aria-label="退出登录"
-              title="退出登录"
+              aria-label={t("user.logout")}
+              title={t("user.logout")}
             >
               <LogOutIcon size={18} />
             </button>
@@ -183,7 +193,7 @@ function AppFrame() {
         </main>
       </div>
 
-      <nav className="mobile-nav" aria-label="移动端导航">
+      <nav className="mobile-nav" aria-label={t("nav.mobile")}>
         {mobileNav.map((item) => {
           const Icon = item.icon;
           return (
@@ -198,7 +208,7 @@ function AppFrame() {
                   <span className="mobile-nav-dot" aria-hidden="true" />
                 )}
               </span>
-              <span>{item.label}</span>
+              <span>{t(item.labelKey)}</span>
             </NavLink>
           );
         })}

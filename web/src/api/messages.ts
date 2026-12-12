@@ -1,4 +1,5 @@
 import { apiRequest, ApiError } from "./client";
+import { translate } from "../i18n/messages";
 import type {
   ActionExecution,
   MessageDetail,
@@ -145,7 +146,7 @@ export async function publishTestMessage(input: PublishTestInput): Promise<void>
       }),
     });
   } catch {
-    throw new ApiError("无法连接传言服务，请检查服务是否在运行", 0, "network_error");
+    throw new ApiError(translate("api.network"), 0, "network_error");
   }
   if (response.ok) return;
   let payload: IngressErrorBody | null = null;
@@ -158,7 +159,7 @@ export async function publishTestMessage(input: PublishTestInput): Promise<void>
     window.dispatchEvent(new Event("chuanyan:unauthorized"));
   }
   throw new ApiError(
-    payload?.error || "测试消息发送失败",
+    payload?.error || translate("test.failed"),
     response.status,
     "request_failed",
   );

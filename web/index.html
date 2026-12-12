@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light" data-accent="ember">
+<html lang="zh-CN" data-theme="light" data-accent="ember" data-font-size="medium" data-font="sans">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -14,11 +14,17 @@
         try {
           var mode = localStorage.getItem("chuanyan.theme.mode") || "system";
           var accent = localStorage.getItem("chuanyan.theme.accent") || "ember";
+          var fontSize = localStorage.getItem("chuanyan.theme.fontSize") || "medium";
+          var fontFamily = localStorage.getItem("chuanyan.theme.fontFamily") || "sans";
+          if (["small", "medium", "large"].indexOf(fontSize) < 0) fontSize = "medium";
+          if (["sans", "serif"].indexOf(fontFamily) < 0) fontFamily = "sans";
           var systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           var dark = mode === "dark" || (mode === "system" && systemDark);
           var root = document.documentElement;
           root.dataset.theme = dark ? "dark" : "light";
           root.dataset.accent = accent;
+          root.dataset.fontSize = fontSize;
+          root.dataset.font = fontFamily;
           root.style.colorScheme = dark ? "dark" : "light";
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute("content", dark ? "#101216" : "#f1ede4");

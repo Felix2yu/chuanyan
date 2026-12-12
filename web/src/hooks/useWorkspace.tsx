@@ -10,6 +10,7 @@ import {
 
 import { apiRequest, checkHealth } from "../api/client";
 import type { Overview } from "../api/types";
+import { translate } from "../i18n/messages";
 
 export type RequestStatus = "loading" | "ready" | "error";
 export type HealthStatus = "checking" | "online" | "offline";
@@ -46,7 +47,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const data = await apiRequest<Overview>("/overview");
       setOverview({ status: "ready", data, error: "" });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "读取概览失败";
+      const message = error instanceof Error ? error.message : translate("workspace.overviewFailed");
       setOverview((current) =>
         current.data
           ? { ...current, error: message }

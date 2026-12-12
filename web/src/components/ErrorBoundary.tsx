@@ -1,5 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
+import { translate } from "../i18n/messages";
+
 interface Props {
   children: ReactNode;
 }
@@ -25,13 +27,11 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="page">
         <div className="panel">
-          <h2>界面遇到错误</h2>
-          <p className="field-hint">
-            已捕获异常，刷新页面通常可以恢复；如果反复出现，请打开浏览器控制台查看详情。
-          </p>
+          <h2>{translate("errorBoundary.title")}</h2>
+          <p className="field-hint">{translate("errorBoundary.body")}</p>
           <p className="mono field-hint">{this.state.error.message}</p>
           <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
-            刷新页面
+            {translate("errorBoundary.reload")}
           </button>
         </div>
       </div>

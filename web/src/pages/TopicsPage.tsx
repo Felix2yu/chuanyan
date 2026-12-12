@@ -17,14 +17,16 @@ import { HashIcon, RefreshIcon, SearchIcon, TrashIcon } from "../components/Icon
 import { PageHeader } from "../components/PageHeader";
 import { ToastViewport, useToast } from "../components/Toast";
 import { notifyWorkspace } from "../hooks/useEventStream";
+import { useI18n } from "../i18n/I18nProvider";
+import { translate, type MessageKey } from "../i18n/messages";
 import { formatDuration, formatNumber, formatRelative } from "../lib/format";
 
 type RetentionMode = "inherit" | "forever" | "duration";
 
-const modeLabels: Record<RetentionMode, string> = {
-  inherit: "继承全局",
-  forever: "永久保留",
-  duration: "自定义时长",
+const modeLabels: Record<RetentionMode, MessageKey> = {
+  inherit: "message.retention.inherit",
+  forever: "message.retention.forever",
+  duration: "message.retention.duration",
 };
 
 type DurationUnit = "minute" | "hour" | "day";
@@ -43,11 +45,15 @@ function splitDuration(seconds: number): { value: number; unit: DurationUnit } {
 }
 
 function retentionText(topic: TopicSummary): string {
-  if (topic.retention_mode === "forever") return "永久保留，不自动清理";
+  if (topic.retention_mode === "forever") return translate("topics.retention.forever");
   if (topic.retention_mode === "inherit") {
-    return `继承全局 · ${formatDuration(topic.effective_retention_seconds)}`;
+    return translate("topics.retention.inherit", {
+      duration: formatDuration(topic.effective_retention_seconds),
+    });
   }
-  return `${formatDuration(topic.effective_retention_seconds)}后清理`;
+  return translate("topics.retention.after", {
+    duration: formatDuration(topic.effective_retention_seconds),
+  });
 }
 
 interface EditorState {
@@ -61,6 +67,7 @@ interface EditorState {
 
 export function TopicsPage() {
   const { toast, push } = useToast();
+  const { t } = useI18n();
   const [topics, setTopics] = useState<TopicSummary[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
@@ -88,7 +95,7 @@ export function TopicsPage() {
       setStatus("ready");
       setError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取主题失败");
+      setError(err instanceof Error ? err.message : t("topics.loadFailed"));
       setStatus("error");
     }
   }, []);
@@ -130,7 +137,7 @@ export function TopicsPage() {
   const handleSave = async () => {
     if (!editor) return;
     if (editor.mode === "duration" && (!Number.isFinite(editor.durationValue) || editor.durationValue <= 0)) {
-      setFormError("自定义时长必须大于 0");
+      setFormError(t("topics.toast.durationInvalid"));
       return;
     }
     const patch: TopicPatch = {
@@ -149,10 +156,10 @@ export function TopicsPage() {
       const updated = await updateTopic(editor.topic.name, patch);
       setTopics((current) => current.map((item) => (item.name === updated.name ? updated : item)));
       setEditor(null);
-      push("主题配置已保存", "success");
+      push(t("topics.toast.saved"), "success");
       notifyWorkspace();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "保存主题失败");
+      setFormError(err instanceof Error ? err.message : t("topics.toast.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -161,7 +168,7 @@ export function TopicsPage() {
   const handleCreate = async () => {
     const name = createForm.name.trim();
     if (!name) {
-      setCreateError("主题名不能为空");
+      setCreateError(t("topics.toast.nameRequired"));
       return;
     }
     setCreating(true);
@@ -176,9 +183,9 @@ export function TopicsPage() {
       setCreateForm({ name: "", displayName: "", description: "" });
       await load(true);
       notifyWorkspace();
-      push(`主题 #${name} 已创建`, "success");
+      push(t("topics.toast.created", { name }), "success");
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : "创建主题失败");
+      setCreateError(err instanceof Error ? err.message : t("topics.toast.createFailed"));
     } finally {
       setCreating(false);
     }
@@ -189,12 +196,18 @@ export function TopicsPage() {
     setDeleting(true);
     try {
       const result = await deleteTopic(deleteTarget.name);
-      push(`主题 #${deleteTarget.name} 已删除，清理 ${formatNumber(result.messages)} 条消息`, "success");
+      push(
+        t("topics.toast.deleted", {
+          name: deleteTarget.name,
+          count: formatNumber(result.messages),
+        }),
+        "success",
+      );
       setDeleteTarget(null);
       await load(true);
       notifyWorkspace();
     } catch (err) {
-      push(err instanceof Error ? err.message : "删除主题失败", "danger");
+      push(err instanceof Error ? err.message : t("topics.toast.deleteFailed"), "danger");
     } finally {
       setDeleting(false);
     }
@@ -205,12 +218,12 @@ export function TopicsPage() {
     setClearing(true);
     try {
       const result = await clearTopic(clearTarget.name);
-      push(`已清空 ${formatNumber(result.cleared)} 条消息`, "success");
+      push(t("topics.toast.cleared", { count: formatNumber(result.cleared) }), "success");
       setClearTarget(null);
       await load(true);
       notifyWorkspace();
     } catch (err) {
-      push(err instanceof Error ? err.message : "清空主题失败", "danger");
+      push(err instanceof Error ? err.message : t("topics.toast.clearFailed"), "danger");
     } finally {
       setClearing(false);
     }
@@ -223,7 +236,7 @@ export function TopicsPage() {
       const data = await discoverApps();
       setDiscoverData(data);
     } catch (err) {
-      setDiscoverError(err instanceof Error ? err.message : "扫描本机应用失败");
+      setDiscoverError(err instanceof Error ? err.message : t("topics.discover.failed"));
       setDiscoverData(null);
     } finally {
       setDiscoverLoading(false);
@@ -238,22 +251,22 @@ export function TopicsPage() {
   return (
     <div className="page">
       <PageHeader
-        kicker="TOPICS"
-        title="主题"
-        description="主题是传言里的频段：消息发布到这里，保留策略、显示名与清理动作也在这里管理。"
+        kicker={t("topics.eyebrow")}
+        title={t("topics.title")}
+        description={t("topics.description")}
         actions={
           <div className="page-actions-group">
             <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
               <HashIcon size={16} />
-              新建主题
+              {t("topics.new")}
             </button>
             <button type="button" className="btn btn-secondary" onClick={openDiscover}>
               <SearchIcon size={16} />
-              发现应用
+              {t("topics.discover")}
             </button>
             <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={status === "loading"}>
               <RefreshIcon size={16} />
-              刷新
+              {t("topics.refresh")}
             </button>
           </div>
         }
@@ -261,24 +274,24 @@ export function TopicsPage() {
 
       <div className="stat-grid">
         <div className="stat-card">
-          <span className="mono stat-label">TOPICS</span>
+          <span className="mono stat-label">{t("topics.stat.topics")}</span>
           <span className="stat-value">{formatNumber(totals.topics)}</span>
-          <span className="stat-hint">已创建的主题</span>
+          <span className="stat-hint">{t("topics.stat.topicsHint")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">MESSAGES</span>
+          <span className="mono stat-label">{t("topics.stat.messages")}</span>
           <span className="stat-value">{formatNumber(totals.messages)}</span>
-          <span className="stat-hint">当前保留的消息</span>
+          <span className="stat-hint">{t("topics.stat.messagesHint")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">UNREAD</span>
+          <span className="mono stat-label">{t("topics.stat.unread")}</span>
           <span className="stat-value">{formatNumber(totals.unread)}</span>
-          <span className="stat-hint">尚未读取</span>
+          <span className="stat-hint">{t("topics.stat.unreadHint")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">CLEANUP</span>
+          <span className="mono stat-label">{t("topics.stat.cleanup")}</span>
           <span className="stat-value stat-value--text">{totals.shortestRetention}</span>
-          <span className="stat-hint">最短生效保留期</span>
+          <span className="stat-hint">{t("topics.stat.cleanupHint")}</span>
         </div>
       </div>
 
@@ -302,11 +315,11 @@ export function TopicsPage() {
               <HashIcon size={24} />
             </span>
           </div>
-          <h2>还没有主题</h2>
-          <p>向任意主题发布一条消息后，主题会自动出现，并可以在这里调整保留策略。</p>
+          <h2>{t("topics.empty.title")}</h2>
+          <p>{t("topics.empty.body")}</p>
           <div className="empty-actions">
             <Link className="btn btn-primary" to="/inbox">
-              去收件箱
+              {t("topics.empty.action")}
             </Link>
           </div>
         </section>
@@ -324,25 +337,36 @@ export function TopicsPage() {
                     {topic.display_name && <span className="mono topic-admin-slug">{topic.name}</span>}
                   </div>
                   <p className="topic-admin-desc">
-                    {topic.description || "暂无说明。显示名与说明会出现在收件箱的主题列表里。"}
+                    {topic.description || t("topics.noDescription")}
                   </p>
                   <div className="topic-admin-meta">
-                    <span className="chip mono">{modeLabels[(topic.retention_mode as RetentionMode) || "inherit"]}</span>
+                    <span className="chip mono">
+                      {t(
+                        modeLabels[(topic.retention_mode as RetentionMode) || "inherit"] ??
+                          "message.retention.inherit",
+                      )}
+                    </span>
                     <span className="meta-inline">{retentionText(topic)}</span>
                     <span className="meta-inline">·</span>
-                    <span className="meta-inline">{formatNumber(topic.message_count)} 条消息</span>
+                    <span className="meta-inline">
+                      {t("topics.messageCount", { count: formatNumber(topic.message_count) })}
+                    </span>
                     {topic.unread_count > 0 && (
-                      <span className="badge badge-signal">{formatNumber(topic.unread_count)} 未读</span>
+                      <span className="badge badge-signal">
+                        {t("topics.unreadBadge", { count: formatNumber(topic.unread_count) })}
+                      </span>
                     )}
                     {topic.last_message_at && (
-                      <span className="meta-inline">最近 {formatRelative(topic.last_message_at)}</span>
+                      <span className="meta-inline">
+                        {t("topics.lastMessage", { time: formatRelative(topic.last_message_at) })}
+                      </span>
                     )}
                   </div>
                 </div>
               </div>
               <div className="topic-admin-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => openEditor(topic)}>
-                  编辑
+                  {t("common.edit")}
                 </button>
                 <button
                   type="button"
@@ -351,10 +375,10 @@ export function TopicsPage() {
                   disabled={topic.message_count === 0}
                 >
                   <TrashIcon size={15} />
-                  清空
+                  {t("topics.clear")}
                 </button>
                 <button type="button" className="btn btn-danger-ghost" onClick={() => setDeleteTarget(topic)}>
-                  删除
+                  {t("common.delete")}
                 </button>
               </div>
             </article>
@@ -364,9 +388,9 @@ export function TopicsPage() {
 
       <Dialog
         open={discoverOpen}
-        eyebrow="DISCOVERY"
-        title="本机应用发现"
-        description="扫描开发目录下的项目元数据，找出可能接入传言的应用。已接入状态取自主题表。"
+        eyebrow={t("topics.discover.eyebrow")}
+        title={t("topics.discover.title")}
+        description={t("topics.discover.description")}
         onClose={() => setDiscoverOpen(false)}
         footer={
           <button
@@ -376,17 +400,21 @@ export function TopicsPage() {
             disabled={discoverLoading}
           >
             <RefreshIcon size={15} />
-            重新扫描
+            {t("topics.discover.rescan")}
           </button>
         }
       >
         {discoverError && <p className="form-error">{discoverError}</p>}
-        {discoverLoading && <p className="discovery-hint">正在扫描…</p>}
+        {discoverLoading && <p className="discovery-hint">{t("topics.discover.scanning")}</p>}
         {!discoverLoading && !discoverError && discoverData && (
           <>
-            <p className="discovery-hint mono">根目录 {discoverData.root || "未配置"}</p>
+            <p className="discovery-hint mono">
+              {t("topics.discover.root", {
+                root: discoverData.root || t("topics.discover.notConfigured"),
+              })}
+            </p>
             {discoverData.apps.length === 0 ? (
-              <p className="discovery-hint">没有发现带通知配置的应用。</p>
+              <p className="discovery-hint">{t("topics.discover.none")}</p>
             ) : (
               <div className="discovery-list">
                 {discoverData.apps.map((app) => (
@@ -405,7 +433,7 @@ export function TopicsPage() {
                     <span className="discovery-item-tail">
                       <code className="mono">{app.suggested_topic}</code>
                       <span className={app.registered ? "badge is-registered" : "badge"}>
-                        {app.registered ? "已接入" : "未接入"}
+                        {app.registered ? t("topics.discover.registered") : t("topics.discover.unregistered")}
                       </span>
                     </span>
                   </div>
@@ -418,17 +446,17 @@ export function TopicsPage() {
 
       <Dialog
         open={Boolean(editor)}
-        eyebrow="TOPIC CONFIG"
-        title={editor ? `编辑 · ${editor.topic.name}` : "编辑主题"}
-        description="显示名与说明只影响管理界面；保留策略会决定消息何时被清理。"
+        eyebrow={t("topics.editor.eyebrow")}
+        title={editor ? t("topics.editor.title", { name: editor.topic.name }) : t("common.edit")}
+        description={t("topics.editor.description")}
         onClose={() => (saving ? undefined : setEditor(null))}
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setEditor(null)} disabled={saving}>
-              取消
+              {t("common.cancel")}
             </button>
             <button type="button" className="btn btn-primary" onClick={() => void handleSave()} disabled={saving}>
-              {saving ? "保存中…" : "保存配置"}
+              {saving ? t("common.saving") : t("topics.editor.save")}
             </button>
           </>
         }
@@ -436,7 +464,7 @@ export function TopicsPage() {
         {editor && (
           <div className="form-grid">
             <label className="field">
-              <span className="field-label">显示名称</span>
+              <span className="field-label">{t("topics.editor.displayName")}</span>
               <input
                 className="input"
                 value={editor.displayName}
@@ -446,22 +474,22 @@ export function TopicsPage() {
                   setEditor((current) => (current ? { ...current, displayName: event.target.value } : current))
                 }
               />
-              <span className="field-hint">留空时使用主题名。最多 120 个字符。</span>
+              <span className="field-hint">{t("topics.editor.displayHint")}</span>
             </label>
             <label className="field">
-              <span className="field-label">说明</span>
+              <span className="field-label">{t("topics.editor.descriptionLabel")}</span>
               <textarea
                 className="input textarea"
                 value={editor.description}
                 maxLength={2000}
-                placeholder="这个主题用于什么信号？"
+                placeholder={t("topics.editor.descriptionPlaceholder")}
                 onChange={(event) =>
                   setEditor((current) => (current ? { ...current, description: event.target.value } : current))
                 }
               />
             </label>
             <label className="field">
-              <span className="field-label">保留策略</span>
+              <span className="field-label">{t("topics.editor.retention")}</span>
               <select
                 className="input"
                 value={editor.mode}
@@ -471,18 +499,20 @@ export function TopicsPage() {
                   )
                 }
               >
-                <option value="inherit">继承全局</option>
-                <option value="forever">永久保留</option>
-                <option value="duration">自定义时长</option>
+                <option value="inherit">{t("message.retention.inherit")}</option>
+                <option value="forever">{t("message.retention.forever")}</option>
+                <option value="duration">{t("message.retention.duration")}</option>
               </select>
               <span className="field-hint">
-                当前生效：{formatDuration(editor.topic.effective_retention_seconds)}；钉住的消息不会被清理。
+                {t("topics.editor.retentionHint", {
+                  duration: formatDuration(editor.topic.effective_retention_seconds),
+                })}
               </span>
             </label>
             {editor.mode === "duration" && (
               <div className="form-row">
                 <label className="field">
-                  <span className="field-label">时长</span>
+                  <span className="field-label">{t("topics.editor.duration")}</span>
                   <input
                     className="input"
                     type="number"
@@ -496,7 +526,7 @@ export function TopicsPage() {
                   />
                 </label>
                 <label className="field">
-                  <span className="field-label">单位</span>
+                  <span className="field-label">{t("topics.editor.unit")}</span>
                   <select
                     className="input"
                     value={editor.durationUnit}
@@ -506,9 +536,9 @@ export function TopicsPage() {
                       )
                     }
                   >
-                    <option value="minute">分钟</option>
-                    <option value="hour">小时</option>
-                    <option value="day">天</option>
+                    <option value="minute">{t("unit.minute")}</option>
+                    <option value="hour">{t("unit.hour")}</option>
+                    <option value="day">{t("unit.day")}</option>
                   </select>
                 </label>
               </div>
@@ -520,14 +550,10 @@ export function TopicsPage() {
 
       <ConfirmDialog
         open={Boolean(clearTarget)}
-        eyebrow="CLEAR TOPIC"
-        title={`清空 ${clearTarget?.display_name || clearTarget?.name || ""}？`}
-        description={
-          <>
-            将删除该主题下的全部消息与附件引用，并写入清理控制事件。此操作不可撤销，但主题配置会保留。
-          </>
-        }
-        confirmLabel="清空主题"
+        eyebrow={t("topics.clear.eyebrow")}
+        title={t("topics.clear.title", { name: clearTarget?.display_name || clearTarget?.name || "" })}
+        description={<>{t("topics.clear.body")}</>}
+        confirmLabel={t("topics.clear.confirm")}
         danger
         busy={clearing}
         onCancel={() => setClearTarget(null)}
@@ -536,35 +562,35 @@ export function TopicsPage() {
 
       <Dialog
         open={createOpen}
-        eyebrow="NEW TOPIC"
-        title="新建主题"
-        description="主题名创建后不可修改；也可以直接向新主题发布一条消息，让它自动出现。"
+        eyebrow={t("topics.create.eyebrow")}
+        title={t("topics.create.title")}
+        description={t("topics.create.description")}
         onClose={() => (creating ? undefined : setCreateOpen(false))}
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setCreateOpen(false)} disabled={creating}>
-              取消
+              {t("common.cancel")}
             </button>
             <button type="button" className="btn btn-primary" onClick={() => void handleCreate()} disabled={creating}>
-              {creating ? "创建中…" : "创建主题"}
+              {creating ? t("common.creating") : t("topics.create.confirm")}
             </button>
           </>
         }
       >
         <div className="form-grid">
           <label className="field">
-            <span className="field-label">主题名</span>
+            <span className="field-label">{t("topics.create.name")}</span>
             <input
               className="input mono"
               value={createForm.name}
               maxLength={64}
-              placeholder="例如：home-lab"
+              placeholder={t("topics.create.namePlaceholder")}
               onChange={(event) => setCreateForm((current) => ({ ...current, name: event.target.value }))}
             />
-            <span className="field-hint">只允许字母、数字、下划线、点与短横线。</span>
+            <span className="field-hint">{t("topics.create.nameHint")}</span>
           </label>
           <label className="field">
-            <span className="field-label">显示名称（可选）</span>
+            <span className="field-label">{t("topics.create.displayName")}</span>
             <input
               className="input"
               value={createForm.displayName}
@@ -573,7 +599,7 @@ export function TopicsPage() {
             />
           </label>
           <label className="field">
-            <span className="field-label">说明（可选）</span>
+            <span className="field-label">{t("topics.create.descriptionLabel")}</span>
             <textarea
               className="input"
               rows={3}
@@ -588,9 +614,11 @@ export function TopicsPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title={`删除主题「${deleteTarget?.display_name || deleteTarget?.name || ""}」？`}
-        description={`会永久删除该主题的 ${formatNumber(deleteTarget?.message_count ?? 0)} 条消息、附件与投递记录，不可恢复。`}
-        confirmLabel="删除主题"
+        title={t("topics.delete.title", { name: deleteTarget?.display_name || deleteTarget?.name || "" })}
+        description={t("topics.delete.body", {
+          count: formatNumber(deleteTarget?.message_count ?? 0),
+        })}
+        confirmLabel={t("topics.delete.confirm")}
         danger
         busy={deleting}
         onCancel={() => setDeleteTarget(null)}

@@ -27,11 +27,13 @@ import {
 } from "./Icons";
 import { Markdown } from "./Markdown";
 import type { ToastTone } from "./Toast";
+import { useI18n } from "../i18n/I18nProvider";
+import type { MessageKey } from "../i18n/messages";
 
-const retentionLabels: Record<string, string> = {
-  inherit: "继承全局",
-  forever: "永久保留",
-  duration: "自定义时长",
+const retentionLabels: Record<string, MessageKey> = {
+  inherit: "message.retention.inherit",
+  forever: "message.retention.forever",
+  duration: "message.retention.duration",
 };
 
 const previewTextLimit = 256 * 1024;
@@ -106,6 +108,7 @@ export function MessageDetail({
   onTogglePin,
   onDelete,
 }: MessageDetailProps) {
+  const { t } = useI18n();
   const [detail, setDetail] = useState<MessageDetailData | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
@@ -145,7 +148,7 @@ export function MessageDetail({
           return;
         }
         setStatus("error");
-        setError(cause instanceof Error ? cause.message : "读取消息详情失败");
+        setError(cause instanceof Error ? cause.message : t("message.toast.detailFailed"));
       });
     return () => {
       alive = false;
@@ -166,7 +169,7 @@ export function MessageDetail({
       })
       .catch(() => {
         autoReadRef.current = "";
-        callbacksRef.current.onToast("标记已读失败，请稍后重试", "danger");
+        callbacksRef.current.onToast(t("message.toast.markReadFailed"), "danger");
       });
   }, [detail]);
 
@@ -186,7 +189,7 @@ export function MessageDetail({
           : current,
       );
     } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : "更新已读状态失败", "danger");
+      onToast(cause instanceof Error ? cause.message : t("message.toast.readFailed"), "danger");
     } finally {
       setBusy(false);
     }
@@ -199,7 +202,7 @@ export function MessageDetail({
       await onTogglePin(detail);
       setDetail((current) => (current ? { ...current, pinned: !current.pinned } : current));
     } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : "更新钉住状态失败", "danger");
+      onToast(cause instanceof Error ? cause.message : t("message.toast.pinFailed"), "danger");
     } finally {
       setBusy(false);
     }
@@ -212,11 +215,11 @@ export function MessageDetail({
     try {
       await onDelete(detail.id);
       setConfirmDelete(false);
-      onToast("消息已删除", "success");
+      onToast(t("message.toast.deleted"), "success");
       onClose();
     } catch (cause) {
       deletingRef.current = false;
-      onToast(cause instanceof Error ? cause.message : "删除消息失败", "danger");
+      onToast(cause instanceof Error ? cause.message : t("message.toast.deleteFailed"), "danger");
     } finally {
       setBusy(false);
     }
@@ -225,7 +228,7 @@ export function MessageDetail({
   const handleView = (action: MessageAction) => {
     const target = safeExternal(action.url);
     if (!target) {
-      onToast("该动作的地址不是安全的 http(s) 链接", "danger");
+      onToast(t("message.toast.unsafeLink"), "danger");
       return;
     }
     window.open(target, "_blank", "noopener,noreferrer");
@@ -234,11 +237,11 @@ export function MessageDetail({
   const handleCopy = async (action: MessageAction) => {
     const value = action.value || action.url || "";
     if (!value) {
-      onToast("该动作没有可复制的内容", "danger");
+      onToast(t("message.toast.noCopy"), "danger");
       return;
     }
     const copied = await copyText(value);
-    onToast(copied ? "已复制到剪贴板" : "复制失败，请手动选择内容", copied ? "success" : "danger");
+    onToast(copied ? t("message.toast.copied") : t("message.toast.copyFailed"), copied ? "success" : "danger");
   };
 
   const handleExecute = async () => {
@@ -250,12 +253,12 @@ export function MessageDetail({
       setResults((current) => ({ ...current, [index]: result }));
       onToast(
         result.success
-          ? `动作已执行 · HTTP ${result.status_code ?? "—"}`
-          : `动作失败 · ${result.error || "没有响应"}`,
+          ? t("message.toast.actionOk", { status: result.status_code ?? "—" })
+          : t("message.toast.actionFail", { error: result.error || t("message.toast.noResponse") }),
         result.success ? "success" : "danger",
       );
     } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : "动作执行失败", "danger");
+      onToast(cause instanceof Error ? cause.message : t("message.toast.actionError"), "danger");
     } finally {
       setExecutingIndex(null);
       setPendingAction(null);
@@ -272,20 +275,20 @@ export function MessageDetail({
       }
       const buffer = await response.arrayBuffer();
       if (buffer.byteLength > previewTextLimit) {
-        throw new Error("附件过大，请下载后查看");
+        throw new Error(t("message.attachment.tooLarge"));
       }
       const text = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
       setPreview({ status: "ready", text });
     } catch (err) {
-      setPreview({ status: "error", error: err instanceof Error ? err.message : "预览失败" });
+      setPreview({ status: "error", error: err instanceof Error ? err.message : t("message.preview.failed") });
     }
-  }, [detail?.attachment]);
+  }, [detail?.attachment, t]);
 
   return (
-    <aside className="detail-pane" aria-label="消息详情">
+    <aside className="detail-pane" aria-label={t("message.eyebrow")}>
       <header className="detail-head">
         <div className="detail-head-copy">
-          <span className="mono eyebrow">MESSAGE</span>
+          <span className="mono eyebrow">{t("message.eyebrow")}</span>
           <span className="mono detail-topic">{detail ? `#${detail.topic}` : "—"}</span>
         </div>
         <div className="detail-head-actions">
@@ -294,8 +297,8 @@ export function MessageDetail({
             className="icon-button"
             onClick={() => void handleToggleRead()}
             disabled={!detail || busy}
-            title={detail?.read ? "标记为未读" : "标记为已读"}
-            aria-label={detail?.read ? "标记为未读" : "标记为已读"}
+            title={detail?.read ? t("message.markUnread") : t("message.markRead")}
+            aria-label={detail?.read ? t("message.markUnread") : t("message.markRead")}
           >
             <CheckIcon size={17} className={detail?.read ? "icon-active" : undefined} />
           </button>
@@ -304,8 +307,8 @@ export function MessageDetail({
             className="icon-button"
             onClick={() => void handleTogglePin()}
             disabled={!detail || busy}
-            title={detail?.pinned ? "取消钉住" : "钉住消息"}
-            aria-label={detail?.pinned ? "取消钉住" : "钉住消息"}
+            title={detail?.pinned ? t("message.unpin") : t("message.pin")}
+            aria-label={detail?.pinned ? t("message.unpin") : t("message.pin")}
           >
             <PinIcon size={17} className={detail?.pinned ? "icon-active" : undefined} />
           </button>
@@ -314,12 +317,12 @@ export function MessageDetail({
             className="icon-button icon-danger"
             onClick={() => setConfirmDelete(true)}
             disabled={!detail || busy}
-            title="删除消息"
-            aria-label="删除消息"
+            title={t("message.delete")}
+            aria-label={t("message.delete")}
           >
             <TrashIcon size={17} />
           </button>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭详情">
+          <button type="button" className="icon-button" onClick={onClose} aria-label={t("message.close")}>
             <CloseIcon size={18} />
           </button>
         </div>
@@ -338,7 +341,7 @@ export function MessageDetail({
           <div className="detail-error" role="alert">
             <p>{error}</p>
             <button type="button" className="btn btn-secondary" onClick={() => setReloadTick((tick) => tick + 1)}>
-              重新加载
+              {t("message.reload")}
             </button>
           </div>
         )}
@@ -351,7 +354,7 @@ export function MessageDetail({
                   {detailEmojis}
                 </span>
               )}
-              {detail.title.trim() || "（无标题）"}
+              {detail.title.trim() || t("common.noTitle")}
             </h2>
 
             <div className="detail-meta">
@@ -359,14 +362,18 @@ export function MessageDetail({
               <span className="meta-inline" title={formatAbsolute(detail.time)}>
                 {formatRelative(detail.time)} · {formatAbsolute(detail.time)}
               </span>
-              <span className="meta-inline">{detail.read ? "已读" : "未读"}</span>
+              <span className="meta-inline">{detail.read ? t("common.read") : t("common.unread")}</span>
               {detail.kind && detail.kind !== "event" && (
                 <span className="chip mono">{detail.kind.toUpperCase()}</span>
               )}
               {detail.correlation_id && (
-                <span className="meta-inline mono">corr {detail.correlation_id}</span>
+                <span className="meta-inline mono">
+                  {t("message.corr", { id: detail.correlation_id })}
+                </span>
               )}
-              {detail.origin && <span className="meta-inline">来源 {detail.origin.name}</span>}
+              {detail.origin && (
+                <span className="meta-inline">{t("message.origin", { name: detail.origin.name })}</span>
+              )}
             </div>
 
             {otherTags.length > 0 && (
@@ -387,7 +394,7 @@ export function MessageDetail({
               ) : detail.message ? (
                 <p className="detail-text">{detail.message}</p>
               ) : (
-                <p className="detail-text is-muted">（无正文）</p>
+                <p className="detail-text is-muted">{t("common.noContent")}</p>
               )}
             </div>
 
@@ -402,13 +409,13 @@ export function MessageDetail({
                 }}
               >
                 <ExternalIcon size={15} />
-                打开消息链接
+                {t("message.openLink")}
               </a>
             )}
 
             {detail.attachment && (
-              <section className="detail-section" aria-label="附件">
-                <span className="mono eyebrow">ATTACHMENT</span>
+              <section className="detail-section" aria-label={t("message.attachmentAria")}>
+                <span className="mono eyebrow">{t("message.attachment")}</span>
                 {isImageType(detail.attachment.type) ? (
                   <figure className="attachment-image">
                     <a
@@ -431,7 +438,7 @@ export function MessageDetail({
                         href={attachmentPath(detail.attachment.url)}
                         download={detail.attachment.name}
                       >
-                        下载
+                        {t("message.download")}
                       </a>
                     </figcaption>
                   </figure>
@@ -462,7 +469,11 @@ export function MessageDetail({
                             }}
                             disabled={preview.status === "loading"}
                           >
-                            {preview.status === "loading" ? "读取中…" : preview.status === "ready" ? "收起预览" : "预览"}
+                            {preview.status === "loading"
+                              ? t("message.reading")
+                              : preview.status === "ready"
+                                ? t("message.collapse")
+                                : t("message.preview")}
                           </button>
                         )}
                       <a
@@ -470,7 +481,7 @@ export function MessageDetail({
                         href={attachmentPath(detail.attachment.url)}
                         download={detail.attachment.name}
                       >
-                        下载
+                        {t("message.download")}
                       </a>
                     </div>
                   </div>
@@ -483,8 +494,8 @@ export function MessageDetail({
             )}
 
             {detail.actions && detail.actions.length > 0 && (
-              <section className="detail-section" aria-label="消息动作">
-                <span className="mono eyebrow">ACTIONS</span>
+              <section className="detail-section" aria-label={t("message.actionsAria")}>
+                <span className="mono eyebrow">{t("message.actions")}</span>
                 <div className="action-list">
                   {detail.actions.map((action, index) => {
                     const type = action.action?.toLowerCase();
@@ -497,8 +508,8 @@ export function MessageDetail({
                           onClick={() => handleView(action)}
                         >
                           <ExternalIcon size={15} />
-                          <span>{action.label || "打开"}</span>
-                          <span className="mono action-kind">VIEW</span>
+                          <span>{action.label || t("message.open")}</span>
+                          <span className="mono action-kind">{t("message.kind.view")}</span>
                         </button>
                       );
                     }
@@ -511,8 +522,8 @@ export function MessageDetail({
                           onClick={() => void handleCopy(action)}
                         >
                           <CopyIcon size={15} />
-                          <span>{action.label || "复制"}</span>
-                          <span className="mono action-kind">COPY</span>
+                          <span>{action.label || t("common.copy")}</span>
+                          <span className="mono action-kind">{t("message.kind.copy")}</span>
                         </button>
                       );
                     }
@@ -526,10 +537,10 @@ export function MessageDetail({
                           disabled={executingIndex === index}
                         >
                           <SendIcon size={15} />
-                          <span>{action.label || "调用 HTTP"}</span>
+                          <span>{action.label || t("message.run.title")}</span>
                           <span className="mono action-kind">
                             {executingIndex === index
-                              ? "RUNNING"
+                              ? t("message.kind.running")
                               : (action.method || "POST").toUpperCase()}
                           </span>
                         </button>
@@ -545,8 +556,8 @@ export function MessageDetail({
                   >
                     <div className="action-result-head">
                       <span className="mono">
-                        {result.success ? "OK" : "FAIL"} · HTTP {result.status_code ?? "—"} ·{" "}
-                        {result.duration_ms} ms
+                        {result.success ? t("message.result.ok") : t("message.result.fail")} · HTTP{" "}
+                        {result.status_code ?? "—"} · {result.duration_ms} ms
                       </span>
                     </div>
                     {(result.response_preview || result.error) && (
@@ -561,39 +572,41 @@ export function MessageDetail({
 
             <dl className="detail-facts">
               <div>
-                <dt>消息 ID</dt>
+                <dt>{t("message.fact.id")}</dt>
                 <dd className="mono">{detail.id}</dd>
               </div>
               {detail.sequence_id && (
                 <div>
-                  <dt>序列</dt>
+                  <dt>{t("message.fact.sequence")}</dt>
                   <dd className="mono">{detail.sequence_id}</dd>
                 </div>
               )}
               <div>
-                <dt>保留</dt>
+                <dt>{t("message.fact.retention")}</dt>
                 <dd>
-                  {retentionLabels[detail.retention.mode] ?? detail.retention.mode}
+                  {t(retentionLabels[detail.retention.mode] ?? "message.retention.duration")}
                   {detail.retention.mode === "duration"
                     ? ` · ${formatDuration(detail.retention.seconds)}`
                     : ""}
                 </dd>
               </div>
               <div>
-                <dt>过期</dt>
+                <dt>{t("message.fact.expiry")}</dt>
                 <dd>
                   {detail.expires_at
                     ? formatAbsolute(detail.expires_at)
                     : detail.retention.mode === "forever"
-                      ? "不会过期"
+                      ? t("message.expiry.never")
                       : detail.retention.effective_seconds > 0
-                        ? `约 ${formatDuration(detail.retention.effective_seconds)}后`
-                        : "跟随全局策略"}
+                        ? t("message.expiry.in", {
+                            duration: formatDuration(detail.retention.effective_seconds),
+                          })
+                        : t("message.expiry.global")}
                 </dd>
               </div>
               {detail.content_type && (
                 <div>
-                  <dt>类型</dt>
+                  <dt>{t("message.fact.type")}</dt>
                   <dd className="mono">{detail.content_type}</dd>
                 </div>
               )}
@@ -604,10 +617,10 @@ export function MessageDetail({
 
       <ConfirmDialog
         open={confirmDelete}
-        eyebrow="DELETE"
-        title="删除这条消息？"
-        description="消息会从所有列表与订阅中移除，此操作不可撤销。"
-        confirmLabel="删除"
+        eyebrow={t("message.delete.eyebrow")}
+        title={t("message.delete.title")}
+        description={t("message.delete.body")}
+        confirmLabel={t("common.delete")}
         danger
         busy={busy}
         onCancel={() => setConfirmDelete(false)}
@@ -616,8 +629,8 @@ export function MessageDetail({
 
       <ConfirmDialog
         open={Boolean(pendingAction)}
-        eyebrow="RUN ACTION"
-        title={pendingAction?.action.label || "执行 HTTP 动作"}
+        eyebrow={t("message.run.eyebrow")}
+        title={pendingAction?.action.label || t("message.run.title")}
         description={
           pendingAction ? (
             <span className="mono break-all">
@@ -627,7 +640,7 @@ export function MessageDetail({
             ""
           )
         }
-        confirmLabel="执行"
+        confirmLabel={t("message.run.confirm")}
         busy={executingIndex !== null}
         onCancel={() => setPendingAction(null)}
         onConfirm={() => void handleExecute()}

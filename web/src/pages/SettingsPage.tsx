@@ -23,12 +23,15 @@ import { ToastViewport, useToast } from "../components/Toast";
 import { isArrivalNotifyEnabled, setArrivalNotifyEnabled } from "../hooks/useArrivalNotify";
 import { useEventStream } from "../hooks/useEventStream";
 import { useWorkspace, type HealthStatus } from "../hooks/useWorkspace";
+import { useI18n } from "../i18n/I18nProvider";
+import { LanguageSwitch } from "../i18n/LanguageSwitch";
+import type { MessageKey } from "../i18n/messages";
 import { formatAbsolute, formatBytes, formatDuration, formatNumber, formatRelative } from "../lib/format";
 
-const healthCopy: Record<HealthStatus, { label: string; detail: string }> = {
-  checking: { label: "正在检查", detail: "正在确认本机服务是否可用。" },
-  online: { label: "服务在线", detail: "/healthz 正常响应，实时连接会持续保持。" },
-  offline: { label: "连接中断", detail: "暂时无法连接服务，请检查进程或反向代理。" },
+const healthCopy: Record<HealthStatus, { labelKey: MessageKey; detailKey: MessageKey }> = {
+  checking: { labelKey: "settings.health.checking", detailKey: "settings.health.checkingDetail" },
+  online: { labelKey: "settings.health.online", detailKey: "settings.health.onlineDetail" },
+  offline: { labelKey: "settings.health.offline", detailKey: "settings.health.offlineDetail" },
 };
 
 type RetentionMode = "forever" | "duration";
@@ -50,6 +53,7 @@ export function SettingsPage() {
   const { user, logout } = useAuth();
   const { overview, health, refreshOverview } = useWorkspace();
   const { toast, push } = useToast();
+  const { t } = useI18n();
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
   const [maintenance, setMaintenance] = useState<MaintenanceInfo | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
@@ -67,22 +71,25 @@ export function SettingsPage() {
 
   const data = overview.data;
   const healthInfo = healthCopy[health];
-  const initial = user?.name?.trim().slice(0, 1).toUpperCase() || "传";
+  const initial = user?.name?.trim().slice(0, 1).toUpperCase() || t("app.name").slice(0, 1).toUpperCase();
   const permissions = user?.permissions?.length ? user.permissions : ["admin"];
 
-  const loadRuntime = useCallback(async (silent = false) => {
-    if (!silent) setRuntimeLoading(true);
-    try {
-      const [settingsData, maintenanceData] = await Promise.all([getSettings(), getMaintenance()]);
-      setSettings(settingsData);
-      setMaintenance(maintenanceData);
-      setRuntimeError("");
-    } catch (err) {
-      setRuntimeError(err instanceof Error ? err.message : "读取运行设置失败");
-    } finally {
-      setRuntimeLoading(false);
-    }
-  }, []);
+  const loadRuntime = useCallback(
+    async (silent = false) => {
+      if (!silent) setRuntimeLoading(true);
+      try {
+        const [settingsData, maintenanceData] = await Promise.all([getSettings(), getMaintenance()]);
+        setSettings(settingsData);
+        setMaintenance(maintenanceData);
+        setRuntimeError("");
+      } catch (err) {
+        setRuntimeError(err instanceof Error ? err.message : t("settings.runtime.loadFailed"));
+      } finally {
+        setRuntimeLoading(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     void loadRuntime();
@@ -108,33 +115,33 @@ export function SettingsPage() {
     return [
       {
         key: "max_message_bytes",
-        label: "单条正文上限",
+        label: t("settings.runtime.maxMessage"),
         env: "CHUANYAN_MAX_MESSAGE_BYTES",
         value: formatBytes(settings.max_message_bytes),
       },
       {
         key: "max_attachment_bytes",
-        label: "单个附件上限",
+        label: t("settings.runtime.maxAttachment"),
         env: "CHUANYAN_MAX_ATTACHMENT_BYTES",
         value: formatBytes(settings.max_attachment_bytes),
       },
       {
         key: "max_total_attachment_bytes",
-        label: "附件总占用上限",
+        label: t("settings.runtime.maxTotal"),
         env: "CHUANYAN_MAX_TOTAL_ATTACHMENT_BYTES",
         value:
           settings.max_total_attachment_bytes > 0
             ? formatBytes(settings.max_total_attachment_bytes)
-            : "不限",
+            : t("settings.runtime.unlimited"),
       },
       {
         key: "cleanup_interval_seconds",
-        label: "清理间隔",
+        label: t("settings.runtime.cleanupInterval"),
         env: "CHUANYAN_CLEANUP_INTERVAL",
         value: formatDuration(settings.cleanup_interval_seconds),
       },
     ];
-  }, [settings]);
+  }, [settings, t]);
 
   const usagePercent = useMemo(() => {
     if (!maintenance || maintenance.max_total_attachment_bytes <= 0) return null;
@@ -147,7 +154,7 @@ export function SettingsPage() {
   const handleSaveRetention = async () => {
     if (!settings) return;
     if (retentionMode === "duration" && (!Number.isFinite(retentionValue) || retentionValue <= 0)) {
-      push("保留时长必须大于 0", "danger");
+      push(t("settings.runtime.durationInvalid"), "danger");
       return;
     }
     const seconds =
@@ -157,10 +164,10 @@ export function SettingsPage() {
       const result = await updateSettings(seconds);
       setSettings(result.settings);
       setRetentionTouched(false);
-      push(`全局保留已更新，重新计算 ${formatNumber(result.updated_messages)} 条消息`, "success");
+      push(t("settings.runtime.saved", { count: formatNumber(result.updated_messages) }), "success");
       window.dispatchEvent(new Event("chuanyan:refresh"));
     } catch (err) {
-      push(err instanceof Error ? err.message : "保存全局保留失败", "danger");
+      push(err instanceof Error ? err.message : t("settings.runtime.saveFailed"), "danger");
     } finally {
       setSaving(false);
     }
@@ -169,49 +176,58 @@ export function SettingsPage() {
   return (
     <div className="page">
       <PageHeader
-        kicker="SETTINGS"
-        title="设置"
-        description="外观、账户、运行时保留策略与服务维护状态。环境变量项只读展示，不会伪装成可写。"
+        kicker={t("settings.eyebrow")}
+        title={t("settings.title")}
+        description={t("settings.description")}
       />
 
       <div className="settings-grid">
         <section className="panel settings-appearance">
           <div className="panel-heading">
-            <span className="mono eyebrow">APPEARANCE</span>
-            <h2>外观</h2>
-            <p>默认跟随系统；切换后会记住选择，并在页面加载前应用。</p>
+            <span className="mono eyebrow">{t("settings.appearance")}</span>
+            <h2>{t("settings.appearance.title")}</h2>
+            <p>{t("settings.appearance.body")}</p>
           </div>
           <AppearancePanel showHeading={false} />
+          <div className="language-row">
+            <div>
+              <h3>{t("settings.language.title")}</h3>
+              <p>{t("settings.language.body")}</p>
+            </div>
+            <LanguageSwitch />
+          </div>
           <div className="theme-preview" aria-hidden="true">
             <div className="theme-preview-head">
-              <span className="mono">PREVIEW</span>
+              <span className="mono">{t("settings.preview")}</span>
               <span className="preview-signal-dot" />
             </div>
-            <h3>一条新的传言</h3>
-            <p>纸面、墨色与信号色会随主题一起切换，消息密度保持不变。</p>
+            <h3>{t("settings.preview.title")}</h3>
+            <p>{t("settings.preview.body")}</p>
             <div className="preview-tags">
               <span>build</span>
               <span>priority 4</span>
-              <span>刚刚</span>
+              <span>{t("settings.preview.justNow")}</span>
             </div>
           </div>
         </section>
 
         <section className="panel account-panel">
           <div className="panel-heading">
-            <span className="mono eyebrow">ACCOUNT</span>
-            <h2>账户</h2>
+            <span className="mono eyebrow">{t("settings.account")}</span>
+            <h2>{t("settings.account.title")}</h2>
           </div>
           <div className="account-row">
             <span className="avatar avatar--lg" aria-hidden="true">
               {initial}
             </span>
             <div>
-              <h3>{user?.name || "管理员"}</h3>
-              <span className="mono account-role">{user?.isAdmin ? "ADMINISTRATOR" : "MEMBER"}</span>
+              <h3>{user?.name || t("auth.defaultAdmin")}</h3>
+              <span className="mono account-role">
+                {user?.isAdmin ? t("settings.account.admin") : t("settings.account.member")}
+              </span>
             </div>
           </div>
-          <div className="permission-chips" aria-label="权限">
+          <div className="permission-chips" aria-label={t("settings.permissions")}>
             {permissions.map((permission) => (
               <span key={permission} className="chip mono">
                 {permission}
@@ -220,7 +236,7 @@ export function SettingsPage() {
           </div>
           {user?.topicPatterns?.length ? (
             <div className="pattern-block">
-              <span className="mono eyebrow">TOPIC SCOPE</span>
+              <span className="mono eyebrow">{t("settings.topicScope")}</span>
               <div className="permission-chips">
                 {user.topicPatterns.map((pattern) => (
                   <span key={pattern} className="chip mono">
@@ -239,7 +255,7 @@ export function SettingsPage() {
                 if (enabled && typeof Notification !== "undefined" && Notification.permission === "default") {
                   void Notification.requestPermission().then((permission) => {
                     if (permission !== "granted") {
-                      push("浏览器未授予通知权限，页面隐藏时不会提醒", "danger");
+                      push(t("settings.notifyDenied"), "danger");
                       return;
                     }
                     setArrivalNotifyEnabled(true);
@@ -248,81 +264,81 @@ export function SettingsPage() {
                   return;
                 }
                 if (enabled && Notification?.permission !== "granted") {
-                  push("浏览器未授予通知权限，页面隐藏时不会提醒", "danger");
+                  push(t("settings.notifyDenied"), "danger");
                   return;
                 }
                 setArrivalNotifyEnabled(enabled);
                 setArrivalNotify(enabled);
               }}
             />
-            新消息到达时发送系统通知（仅页面不在前台时）
+            {t("settings.notify")}
           </label>
           <div className="account-actions">
             <Link to="/tokens" className="btn btn-secondary">
-              管理令牌
+              {t("settings.manageTokens")}
             </Link>
             <button type="button" className="btn btn-secondary" onClick={() => setConfirmRotate(true)} disabled={rotating}>
               <KeyIcon size={16} />
-              轮换管理员令牌
+              {t("settings.rotate")}
             </button>
             <button type="button" className="btn btn-danger-ghost" onClick={() => void logout()}>
               <LogOutIcon size={16} />
-              退出登录
+              {t("settings.logout")}
             </button>
           </div>
         </section>
 
         <section className="panel connection-panel">
           <div className="panel-heading">
-            <span className="mono eyebrow">CONNECTION</span>
-            <h2>连接</h2>
+            <span className="mono eyebrow">{t("settings.connection")}</span>
+            <h2>{t("settings.connection.title")}</h2>
           </div>
           <div className={`health-card is-${health}`}>
             <span className="health-icon">
               {health === "offline" ? <WifiOffIcon size={20} /> : <WifiIcon size={20} />}
             </span>
             <div>
-              <h3>{healthInfo.label}</h3>
-              <p>{healthInfo.detail}</p>
+              <h3>{t(healthInfo.labelKey)}</h3>
+              <p>{t(healthInfo.detailKey)}</p>
             </div>
             <span className="status-dot" />
           </div>
           <dl className="connection-stats">
             <div>
-              <dt>未读</dt>
+              <dt>{t("settings.connection.unread")}</dt>
               <dd>{data?.unread ?? "—"}</dd>
             </div>
             <div>
-              <dt>消息</dt>
+              <dt>{t("settings.connection.messages")}</dt>
               <dd>{data?.messages ?? "—"}</dd>
             </div>
             <div>
-              <dt>主题</dt>
+              <dt>{t("settings.connection.topics")}</dt>
               <dd>{data?.topics ?? "—"}</dd>
             </div>
             <div>
-              <dt>待投递</dt>
+              <dt>{t("settings.connection.pending")}</dt>
               <dd>{data?.pending_deliveries ?? "—"}</dd>
             </div>
           </dl>
           <button type="button" className="btn btn-secondary" onClick={refreshOverview}>
             <RefreshIcon size={16} />
-            刷新连接与概览
+            {t("settings.connection.refresh")}
           </button>
         </section>
 
         <section className="panel runtime-panel">
           <div className="panel-heading">
-            <span className="mono eyebrow">RUNTIME</span>
-            <h2>运行时设置</h2>
-            <p>全局保留策略可以在这里修改；正文、附件上限与清理间隔来自环境变量，只读展示。</p>
+            <span className="mono eyebrow">{t("settings.runtime")}</span>
+            <h2>{t("settings.runtime.title")}</h2>
+            <p>{t("settings.runtime.body")}</p>
           </div>
 
           {runtimeError && (
             <div className="inline-error" role="alert">
               <span>{runtimeError}</span>
               <button type="button" className="text-button" onClick={() => void loadRuntime()}>
-                重试
+                {t("common.retry")}
               </button>
             </div>
           )}
@@ -331,12 +347,12 @@ export function SettingsPage() {
             <div className="retention-editor">
               <div className="retention-editor-head">
                 <div>
-                  <span className="mono eyebrow">GLOBAL RETENTION</span>
-                  <h3>全局保留</h3>
+                  <span className="mono eyebrow">{t("settings.runtime.globalRetention")}</span>
+                  <h3>{t("settings.runtime.globalRetentionTitle")}</h3>
                 </div>
-                <span className="badge">可写</span>
+                <span className="badge">{t("settings.runtime.writable")}</span>
               </div>
-              <div className="segmented" role="tablist" aria-label="全局保留模式">
+              <div className="segmented" role="tablist" aria-label={t("settings.runtime.modeAria")}>
                 <button
                   type="button"
                   role="tab"
@@ -347,7 +363,7 @@ export function SettingsPage() {
                     setRetentionTouched(true);
                   }}
                 >
-                  永久保留
+                  {t("settings.runtime.forever")}
                 </button>
                 <button
                   type="button"
@@ -359,13 +375,13 @@ export function SettingsPage() {
                     setRetentionTouched(true);
                   }}
                 >
-                  指定时长
+                  {t("settings.runtime.duration")}
                 </button>
               </div>
               {retentionMode === "duration" && (
                 <div className="form-row">
                   <label className="field">
-                    <span className="field-label">时长</span>
+                    <span className="field-label">{t("settings.runtime.durationLabel")}</span>
                     <input
                       className="input"
                       type="number"
@@ -378,7 +394,7 @@ export function SettingsPage() {
                     />
                   </label>
                   <label className="field">
-                    <span className="field-label">单位</span>
+                    <span className="field-label">{t("settings.runtime.unit")}</span>
                     <select
                       className="input"
                       value={retentionUnit}
@@ -387,15 +403,17 @@ export function SettingsPage() {
                         setRetentionTouched(true);
                       }}
                     >
-                      <option value="minute">分钟</option>
-                      <option value="hour">小时</option>
-                      <option value="day">天</option>
+                      <option value="minute">{t("unit.minute")}</option>
+                      <option value="hour">{t("unit.hour")}</option>
+                      <option value="day">{t("unit.day")}</option>
                     </select>
                   </label>
                 </div>
               )}
               <p className="field-hint">
-                当前生效：{settings ? formatDuration(settings.retention_seconds) : "—"}。修改后会重新计算已有未钉住消息的到期时间，钉住消息始终保留。
+                {t("settings.runtime.current", {
+                  value: settings ? formatDuration(settings.retention_seconds) : "—",
+                })}
               </p>
               <button
                 type="button"
@@ -404,17 +422,17 @@ export function SettingsPage() {
                 disabled={saving || !settings || !retentionTouched}
               >
                 <CheckIcon size={16} />
-                {saving ? "保存中…" : "保存全局保留"}
+                {saving ? t("settings.runtime.saving") : t("settings.runtime.save")}
               </button>
             </div>
 
             <div className="env-list">
               <div className="env-list-head">
-                <span className="mono eyebrow">ENVIRONMENT</span>
-                <span className="badge">只读</span>
+                <span className="mono eyebrow">{t("settings.runtime.environment")}</span>
+                <span className="badge">{t("settings.runtime.readonly")}</span>
               </div>
               {runtimeLoading && !settings ? (
-                <p className="field-hint">正在读取环境配置…</p>
+                <p className="field-hint">{t("settings.runtime.loadingEnv")}</p>
               ) : (
                 envItems.map((item) => (
                   <div className="env-item" key={item.key}>
@@ -424,14 +442,12 @@ export function SettingsPage() {
                     </div>
                     <div className="env-item-value">
                       <span>{item.value}</span>
-                      <span className="mono env-readonly">只读</span>
+                      <span className="mono env-readonly">{t("settings.runtime.readonly")}</span>
                     </div>
                   </div>
                 ))
               )}
-              <p className="field-hint">
-                这些值来自启动环境变量，修改需要重启服务；页面不会提供可编辑输入框。
-              </p>
+              <p className="field-hint">{t("settings.runtime.envHint")}</p>
             </div>
           </div>
         </section>
@@ -439,13 +455,13 @@ export function SettingsPage() {
         <section className="panel maintenance-panel">
           <div className="panel-heading maintenance-head">
             <div>
-              <span className="mono eyebrow">MAINTENANCE</span>
-              <h2>维护与存储</h2>
-              <p>最近一次清理结果、附件占用与健康状态，用于确认数据是否按预期回收。</p>
+              <span className="mono eyebrow">{t("settings.maintenance")}</span>
+              <h2>{t("settings.maintenance.title")}</h2>
+              <p>{t("settings.maintenance.body")}</p>
             </div>
             <button type="button" className="btn btn-secondary" onClick={() => void loadRuntime()} disabled={runtimeLoading}>
               <RefreshIcon size={16} />
-              刷新
+              {t("settings.maintenance.refresh")}
             </button>
           </div>
 
@@ -453,7 +469,7 @@ export function SettingsPage() {
             <div className="maintenance-card">
               <div className="maintenance-card-head">
                 <ClockIcon size={16} />
-                <span>最近清理</span>
+                <span>{t("settings.maintenance.lastCleanup")}</span>
               </div>
               {maintenance?.last_cleanup ? (
                 <>
@@ -464,84 +480,87 @@ export function SettingsPage() {
                   <div className="cleanup-counts">
                     <span>
                       <strong>{formatNumber(maintenance.last_cleanup.projections)}</strong>
-                      <small>消息投影</small>
+                      <small>{t("settings.maintenance.projections")}</small>
                     </span>
                     <span>
                       <strong>{formatNumber(maintenance.last_cleanup.events)}</strong>
-                      <small>到期事件</small>
+                      <small>{t("settings.maintenance.events")}</small>
                     </span>
                     <span>
                       <strong>{formatNumber(maintenance.last_cleanup.attachments)}</strong>
-                      <small>附件</small>
+                      <small>{t("settings.maintenance.attachments")}</small>
                     </span>
                   </div>
                 </>
               ) : (
-                <p className="maintenance-empty">尚未执行清理，或最近一次清理没有可回收数据。</p>
+                <p className="maintenance-empty">{t("settings.maintenance.noCleanup")}</p>
               )}
             </div>
 
             <div className="maintenance-card">
               <div className="maintenance-card-head">
                 <SendIcon size={16} />
-                <span>附件占用</span>
+                <span>{t("settings.maintenance.usageTitle")}</span>
               </div>
               <p className="maintenance-time">
-                {formatNumber(maintenance?.attachment_count ?? 0)} 个附件 ·{" "}
-                {formatBytes(maintenance?.attachment_bytes ?? 0)}
+                {t("settings.maintenance.attachmentCount", {
+                  count: formatNumber(maintenance?.attachment_count ?? 0),
+                  size: formatBytes(maintenance?.attachment_bytes ?? 0),
+                })}
               </p>
               <div className="usage-bar" aria-hidden="true">
                 <span style={{ width: `${usagePercent ?? 0}%` }} />
               </div>
               <p className="field-hint">
                 {usagePercent === null
-                  ? "未设置总占用上限（0 表示不限）。"
-                  : `已使用总配额的 ${usagePercent}%（上限 ${formatBytes(
-                      maintenance?.max_total_attachment_bytes ?? 0,
-                    )}）。`}
+                  ? t("settings.maintenance.noQuota")
+                  : t("settings.maintenance.usage", {
+                      percent: usagePercent,
+                      limit: formatBytes(maintenance?.max_total_attachment_bytes ?? 0),
+                    })}
               </p>
             </div>
 
             <div className="maintenance-card">
               <div className="maintenance-card-head">
                 {health === "offline" ? <WifiOffIcon size={16} /> : <WifiIcon size={16} />}
-                <span>健康与运行信息</span>
+                <span>{t("settings.maintenance.healthTitle")}</span>
               </div>
               <dl className="runtime-facts">
                 <div>
-                  <dt>健康状态</dt>
-                  <dd className={`health-inline is-${health}`}>{healthInfo.label}</dd>
+                  <dt>{t("settings.maintenance.healthStatus")}</dt>
+                  <dd className={`health-inline is-${health}`}>{t(healthInfo.labelKey)}</dd>
                 </div>
                 <div>
-                  <dt>全局保留</dt>
+                  <dt>{t("settings.maintenance.globalRetention")}</dt>
                   <dd>{settings ? formatDuration(settings.retention_seconds) : "—"}</dd>
                 </div>
                 <div>
-                  <dt>清理间隔</dt>
+                  <dt>{t("settings.maintenance.cleanupInterval")}</dt>
                   <dd>{settings ? formatDuration(settings.cleanup_interval_seconds) : "—"}</dd>
                 </div>
                 <div>
-                  <dt>待投递</dt>
+                  <dt>{t("settings.maintenance.pending")}</dt>
                   <dd>{data?.pending_deliveries ?? "—"}</dd>
                 </div>
               </dl>
-              <p className="field-hint">这里不展示令牌、请求头、文件路径或任何原始配置。</p>
+              <p className="field-hint">{t("settings.maintenance.privacy")}</p>
             </div>
           </div>
         </section>
 
         <section className="panel quick-panel">
           <div className="panel-heading">
-            <span className="mono eyebrow">SHORTCUTS</span>
-            <h2>常用入口</h2>
+            <span className="mono eyebrow">{t("settings.shortcuts")}</span>
+            <h2>{t("settings.shortcuts.title")}</h2>
           </div>
           <Link to="/tokens" className="quick-link">
             <span className="quick-icon">
               <KeyIcon size={18} />
             </span>
             <span>
-              <strong>应用令牌</strong>
-              <small>创建发布、订阅与管理令牌</small>
+              <strong>{t("settings.shortcuts.tokens")}</strong>
+              <small>{t("settings.shortcuts.tokensHint")}</small>
             </span>
             <ArrowRightIcon size={16} />
           </Link>
@@ -550,8 +569,8 @@ export function SettingsPage() {
               <BranchIcon size={18} />
             </span>
             <span>
-              <strong>跨应用规则</strong>
-              <small>配置 Webhook 与主题转发</small>
+              <strong>{t("settings.shortcuts.rules")}</strong>
+              <small>{t("settings.shortcuts.rulesHint")}</small>
             </span>
             <ArrowRightIcon size={16} />
           </Link>
@@ -560,8 +579,8 @@ export function SettingsPage() {
               <SendIcon size={18} />
             </span>
             <span>
-              <strong>投递记录</strong>
-              <small>查看状态、错误摘要与重试</small>
+              <strong>{t("settings.shortcuts.deliveries")}</strong>
+              <small>{t("settings.shortcuts.deliveriesHint")}</small>
             </span>
             <ArrowRightIcon size={16} />
           </Link>
@@ -570,9 +589,9 @@ export function SettingsPage() {
 
       <ConfirmDialog
         open={confirmRetention}
-        title="更新全局保留策略？"
-        description="会立即重新计算所有未钉住消息的到期时间；早于保留窗口的消息会在下一次清理时删除。钉住消息不受影响。"
-        confirmLabel="更新保留策略"
+        title={t("settings.retentionConfirm.title")}
+        description={t("settings.retentionConfirm.body")}
+        confirmLabel={t("settings.retentionConfirm.confirm")}
         busy={saving}
         onCancel={() => setConfirmRetention(false)}
         onConfirm={() => {
@@ -583,9 +602,9 @@ export function SettingsPage() {
 
       <ConfirmDialog
         open={confirmRotate}
-        title="轮换管理员令牌？"
-        description="旧令牌与当前所有登录会话会立即失效。新令牌只显示一次，随后需要用新令牌重新登录。"
-        confirmLabel="轮换并查看新令牌"
+        title={t("settings.rotateConfirm.title")}
+        description={t("settings.rotateConfirm.body")}
+        confirmLabel={t("settings.rotateConfirm.confirm")}
         danger
         busy={rotating}
         onCancel={() => setConfirmRotate(false)}
@@ -594,16 +613,18 @@ export function SettingsPage() {
           setRotating(true);
           void rotateAdminToken()
             .then((result) => setRotatedToken(result.token))
-            .catch((err) => push(err instanceof Error ? err.message : "轮换管理员令牌失败", "danger"))
+            .catch((err) =>
+              push(err instanceof Error ? err.message : t("settings.rotateFailed"), "danger"),
+            )
             .finally(() => setRotating(false));
         }}
       />
 
       <Dialog
         open={Boolean(rotatedToken)}
-        eyebrow="NEW ADMIN TOKEN"
-        title="保存新的管理员令牌"
-        description="旧令牌与全部会话已失效。保存后请用新令牌重新登录。"
+        eyebrow={t("settings.rotateDialog.eyebrow")}
+        title={t("settings.rotateDialog.title")}
+        description={t("settings.rotateDialog.description")}
         onClose={() => undefined}
       >
         <div className="secret-body">
@@ -615,15 +636,15 @@ export function SettingsPage() {
               onClick={() => {
                 if (!rotatedToken) return;
                 void navigator.clipboard.writeText(rotatedToken).then(
-                  () => push("已复制", "success"),
-                  () => push("复制失败，请手动选择", "danger"),
+                  () => push(t("settings.rotateDialog.copied"), "success"),
+                  () => push(t("settings.rotateDialog.copyFailed"), "danger"),
                 );
               }}
             >
-              复制令牌
+              {t("settings.rotateDialog.copy")}
             </button>
           </div>
-          <p className="form-notice">只显示这一次。关闭后需要凭它重新登录。</p>
+          <p className="form-notice">{t("settings.rotateDialog.notice")}</p>
           <button
             type="button"
             className="btn btn-primary"
@@ -632,7 +653,7 @@ export function SettingsPage() {
               void logout();
             }}
           >
-            我已保存，重新登录
+            {t("settings.rotateDialog.done")}
           </button>
         </div>
       </Dialog>

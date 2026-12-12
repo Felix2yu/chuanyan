@@ -30,21 +30,23 @@ import { useArrivalNotify } from "../hooks/useArrivalNotify";
 import { notifyWorkspace, useEventStream, useTabSync } from "../hooks/useEventStream";
 import { useInbox, type InboxFilters } from "../hooks/useInbox";
 import { useWorkspace } from "../hooks/useWorkspace";
+import { useI18n } from "../i18n/I18nProvider";
+import type { MessageKey } from "../i18n/messages";
 import { formatNumber } from "../lib/format";
 
-const statusOptions: Array<{ value: InboxFilters["status"]; label: string }> = [
-  { value: "", label: "全部" },
-  { value: "unread", label: "未读" },
-  { value: "read", label: "已读" },
-  { value: "archived", label: "已归档" },
+const statusOptions: Array<{ value: InboxFilters["status"]; labelKey: MessageKey }> = [
+  { value: "", labelKey: "common.all" },
+  { value: "unread", labelKey: "common.unread" },
+  { value: "read", labelKey: "common.read" },
+  { value: "archived", labelKey: "common.archived" },
 ];
 
-const streamLabels = {
-  connecting: "正在连接",
-  open: "实时已连接",
-  reconnecting: "重连中",
-  closed: "实时连接中断",
-} as const;
+const streamLabels: Record<string, MessageKey> = {
+  connecting: "inbox.stream.connecting",
+  open: "inbox.stream.open",
+  reconnecting: "inbox.stream.reconnecting",
+  closed: "inbox.stream.closed",
+};
 
 function ListSkeleton() {
   return (
@@ -63,6 +65,7 @@ export function InboxPage() {
   const [params, setParams] = useSearchParams();
   const { overview } = useWorkspace();
   const { toast, push } = useToast();
+  const { t } = useI18n();
 
   const filters = useMemo<InboxFilters>(() => {
     const status = params.get("status");
@@ -217,7 +220,9 @@ export function InboxPage() {
       try {
         const result = await batchMessages([...selected], action);
         push(
-          result.failed > 0 ? `已处理 ${result.updated} 条，${result.failed} 条失败` : `已处理 ${result.updated} 条`,
+          result.failed > 0
+            ? t("inbox.toast.batchFailed", { updated: result.updated, failed: result.failed })
+            : t("inbox.toast.batch", { updated: result.updated }),
           result.failed > 0 ? "danger" : "success",
         );
         setSelected(new Set());
@@ -226,29 +231,34 @@ export function InboxPage() {
         notifyWorkspace();
         void loadTopics();
       } catch (cause) {
-        push(cause instanceof Error ? cause.message : "批量操作失败", "danger");
+        push(cause instanceof Error ? cause.message : t("inbox.toast.batchError"), "danger");
       }
     },
-    [selected, push, inbox, loadTopics],
+    [selected, push, inbox, loadTopics, t],
   );
 
   const handleDetailMissing = useCallback(() => {
     applyParams({ id: null });
     inbox.refresh();
-    push("这条消息已经被删除", "danger");
-  }, [applyParams, inbox, push]);
+    push(t("inbox.toast.detailMissing"), "danger");
+  }, [applyParams, inbox, push, t]);
 
   const handleMarkAll = async () => {
     setMarkingAll(true);
     try {
       const result = await markAllRead(filters.topic || undefined);
-      push(result.marked > 0 ? `已标记 ${result.marked} 条为已读` : "当前没有未读消息", "success");
+      push(
+        result.marked > 0
+          ? t("inbox.toast.markedAll", { count: result.marked })
+          : t("inbox.toast.noUnread"),
+        "success",
+      );
       inbox.refresh();
       notifyWorkspace();
       void loadTopics();
       broadcast("read-all");
     } catch (cause) {
-      push(cause instanceof Error ? cause.message : "全部已读失败", "danger");
+      push(cause instanceof Error ? cause.message : t("inbox.toast.markAllFailed"), "danger");
     } finally {
       setMarkingAll(false);
     }
@@ -259,7 +269,7 @@ export function InboxPage() {
     setClearing(true);
     try {
       const result = await clearTopic(filters.topic);
-      push(`已清空 #${filters.topic} 的 ${result.cleared} 条消息`, "success");
+      push(t("inbox.toast.cleared", { topic: filters.topic, count: result.cleared }), "success");
       setConfirmClear(false);
       if (selectedId) applyParams({ id: null });
       inbox.refresh();
@@ -267,7 +277,7 @@ export function InboxPage() {
       void loadTopics();
       broadcast("clear-topic");
     } catch (cause) {
-      push(cause instanceof Error ? cause.message : "清空主题失败", "danger");
+      push(cause instanceof Error ? cause.message : t("inbox.toast.clearFailed"), "danger");
     } finally {
       setClearing(false);
     }
@@ -302,31 +312,34 @@ export function InboxPage() {
     <div className="page inbox-page">
       <header className="inbox-head">
         <div className="inbox-head-main">
-          <span className="mono eyebrow">INBOX</span>
-          <h1>收件箱</h1>
+          <span className="mono eyebrow">{t("inbox.eyebrow")}</span>
+          <h1>{t("inbox.title")}</h1>
           <p>
             {currentTopic
-              ? `正在查看 #${currentTopic.name}，共 ${formatNumber(currentTopic.message_count)} 条消息。`
-              : "所有应用经由 Apprise 的 ntfy 地址汇入这里的同一股信号。"}
+              ? t("inbox.desc.topic", {
+                  topic: currentTopic.name,
+                  count: formatNumber(currentTopic.message_count),
+                })
+              : t("inbox.desc.all")}
           </p>
         </div>
         <div className="inbox-head-side">
           <div className="inbox-stats">
             <span className="meter">
               <strong>{formatNumber(unread)}</strong>
-              <small>未读</small>
+              <small>{t("inbox.stat.unread")}</small>
             </span>
             <span className="meter">
               <strong>{formatNumber(total)}</strong>
-              <small>消息</small>
+              <small>{t("inbox.stat.messages")}</small>
             </span>
             <span className="meter">
               <strong>{formatNumber(topicCount)}</strong>
-              <small>主题</small>
+              <small>{t("inbox.stat.topics")}</small>
             </span>
-            <span className={`stream-chip is-${stream}`} title="管理端实时事件流">
+            <span className={`stream-chip is-${stream}`} title={t("inbox.stream.aria")}>
               <span className="status-dot" />
-              {streamLabels[stream]}
+              {t(streamLabels[stream])}
             </span>
           </div>
           <div className="inbox-actions">
@@ -337,21 +350,25 @@ export function InboxPage() {
               disabled={markingAll || unread === 0}
             >
               <CheckIcon size={16} />
-              {filters.topic ? "本主题全部已读" : "全部已读"}
+              {filters.topic ? t("inbox.markAll.topic") : t("inbox.markAll.all")}
             </button>
             <button
               type="button"
               className="btn btn-secondary"
               onClick={() => setConfirmClear(true)}
               disabled={!filters.topic}
-              title={filters.topic ? `清空 #${filters.topic}` : "先选择一个主题"}
+              title={
+                filters.topic
+                  ? t("inbox.clearTopic.title", { topic: filters.topic })
+                  : t("inbox.clearTopic.disabled")
+              }
             >
               <TrashIcon size={16} />
-              清空主题
+              {t("inbox.clearTopic")}
             </button>
             <button type="button" className="btn btn-primary" onClick={() => setTestOpen(true)}>
               <SendIcon size={16} />
-              测试发送
+              {t("inbox.test")}
             </button>
             <button
               type="button"
@@ -360,8 +377,8 @@ export function InboxPage() {
                 inbox.refresh();
                 void loadTopics();
               }}
-              title="刷新列表"
-              aria-label="刷新列表"
+              title={t("inbox.refresh")}
+              aria-label={t("inbox.refresh")}
             >
               <RefreshIcon size={17} />
             </button>
@@ -370,9 +387,9 @@ export function InboxPage() {
       </header>
 
       <div className={`inbox-body${selectedId ? " has-detail" : ""}`}>
-        <nav className="topic-rail" aria-label="主题筛选">
+        <nav className="topic-rail" aria-label={t("inbox.rail.aria")}>
           <div className="topic-rail-head">
-            <span className="mono eyebrow">TOPICS</span>
+            <span className="mono eyebrow">{t("inbox.rail.title")}</span>
             <span className="mono topic-rail-count">{topics.length}</span>
           </div>
           <div className="topic-list">
@@ -382,8 +399,8 @@ export function InboxPage() {
               onClick={() => applyParams({ topic: null })}
             >
               <span className="topic-copy">
-                <span className="topic-name">全部主题</span>
-                <span className="mono topic-slug">ALL</span>
+                <span className="topic-name">{t("inbox.rail.all")}</span>
+                <span className="mono topic-slug">{t("common.all")}</span>
               </span>
               <span className="mono topic-count">{formatNumber(total)}</span>
             </button>
@@ -406,12 +423,12 @@ export function InboxPage() {
               </button>
             ))}
             {topics.length === 0 && (
-              <p className="topic-rail-empty">还没有主题。第一次发布时会自动创建。</p>
+              <p className="topic-rail-empty">{t("inbox.rail.empty")}</p>
             )}
           </div>
         </nav>
 
-        <section className="message-pane" aria-label="消息列表">
+        <section className="message-pane" aria-label={t("inbox.list.aria")}>
           <div className="filter-bar">
             <div className="search-box">
               <SearchIcon size={16} />
@@ -420,22 +437,22 @@ export function InboxPage() {
                 type="search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="搜索标题或正文"
-                aria-label="搜索消息"
+                placeholder={t("inbox.search.placeholder")}
+                aria-label={t("inbox.search.aria")}
               />
               {search && (
                 <button
                   type="button"
                   className="search-clear"
                   onClick={() => setSearch("")}
-                  aria-label="清除搜索"
+                  aria-label={t("inbox.search.clear")}
                 >
                   <CloseIcon size={14} />
                 </button>
               )}
             </div>
 
-            <div className="segmented" role="group" aria-label="已读状态">
+            <div className="segmented" role="group" aria-label={t("inbox.status.aria")}>
               {statusOptions.map((option) => (
                 <button
                   key={option.value || "all"}
@@ -444,7 +461,7 @@ export function InboxPage() {
                   aria-pressed={filters.status === option.value}
                   onClick={() => applyParams({ status: option.value || null })}
                 >
-                  {option.label}
+                  {t(option.labelKey)}
                 </button>
               ))}
             </div>
@@ -453,9 +470,9 @@ export function InboxPage() {
               className="input filter-select"
               value={filters.priority ? String(filters.priority) : ""}
               onChange={(event) => applyParams({ priority: event.target.value || null })}
-              aria-label="按优先级筛选"
+              aria-label={t("inbox.priority.aria")}
             >
-              <option value="">全部优先级</option>
+              <option value="">{t("inbox.priority.all")}</option>
               {[5, 4, 3, 2, 1].map((value) => (
                 <option key={value} value={value}>
                   P{value}
@@ -467,16 +484,16 @@ export function InboxPage() {
               className="input filter-tag mono"
               value={filters.tag}
               onChange={(event) => applyParams({ tag: event.target.value || null })}
-              placeholder="标签"
-              aria-label="按标签筛选"
+              placeholder={t("inbox.tag.placeholder")}
+              aria-label={t("inbox.tag.aria")}
             />
 
             <button
               type="button"
               className={`icon-button pin-filter${filters.pinned ? " is-active" : ""}`}
               aria-pressed={filters.pinned === true}
-              title={filters.pinned ? "显示全部消息" : "只看钉住"}
-              aria-label={filters.pinned ? "显示全部消息" : "只看钉住"}
+              title={filters.pinned ? t("inbox.pinned.all") : t("inbox.pinned.only")}
+              aria-label={filters.pinned ? t("inbox.pinned.all") : t("inbox.pinned.only")}
               onClick={() => applyParams({ pinned: filters.pinned ? null : "1" })}
             >
               <PinIcon size={16} />
@@ -488,10 +505,10 @@ export function InboxPage() {
               onClick={toggleSelectMode}
               aria-pressed={selectMode}
             >
-              {selectMode ? "退出选择" : "选择"}
+              {selectMode ? t("inbox.select.exit") : t("inbox.select.enter")}
             </button>
             <a className="text-button" href={exportHref}>
-              导出 CSV
+              {t("inbox.export")}
             </a>
 
             {hasFilters && (
@@ -509,35 +526,35 @@ export function InboxPage() {
                   })
                 }
               >
-                清除筛选
+                {t("inbox.filters.clear")}
               </button>
             )}
           </div>
 
           {selectMode && (
-            <div className="bulk-bar" role="toolbar" aria-label="批量操作">
-              <span className="mono">{selected.size} 条已选</span>
+            <div className="bulk-bar" role="toolbar" aria-label={t("inbox.bulk.aria")}>
+              <span className="mono">{t("inbox.bulk.selected", { count: selected.size })}</span>
               <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("read")}>
-                已读
+                {t("inbox.bulk.read")}
               </button>
               <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("unread")}>
-                未读
+                {t("inbox.bulk.unread")}
               </button>
               <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("pin")}>
-                钉住
+                {t("inbox.bulk.pin")}
               </button>
               <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("archive")}>
-                归档
+                {t("inbox.bulk.archive")}
               </button>
               <button type="button" className="btn btn-danger-ghost btn-sm" disabled={selected.size === 0} onClick={() => setBulkDeleteOpen(true)}>
-                删除
+                {t("inbox.bulk.delete")}
               </button>
               <button
                 type="button"
                 className="text-button"
                 onClick={() => setSelected(new Set(inbox.state.items.map((item) => item.id)))}
               >
-                全选本页
+                {t("inbox.bulk.selectPage")}
               </button>
             </div>
           )}
@@ -559,7 +576,7 @@ export function InboxPage() {
                 }}
               >
                 <span className="signal-pulse" aria-hidden="true" />
-                {inbox.pendingSignal} 条新信号 · 点击刷新
+                {t("inbox.newSignal", { count: inbox.pendingSignal })}
               </button>
             )}
 
@@ -574,9 +591,9 @@ export function InboxPage() {
             {inbox.state.status === "ready" && inbox.state.items.length === 0 && (
               hasFilters ? (
                 <div className="list-empty">
-                  <span className="mono eyebrow">NO MATCHES</span>
-                  <h2>没有符合条件的信号</h2>
-                  <p>尝试调整关键词、状态或优先级，或者切换到别的主题。</p>
+                  <span className="mono eyebrow">{t("inbox.noMatches.eyebrow")}</span>
+                  <h2>{t("inbox.noMatches.title")}</h2>
+                  <p>{t("inbox.noMatches.body")}</p>
                   <button
                     type="button"
                     className="btn btn-secondary"
@@ -591,7 +608,7 @@ export function InboxPage() {
                       })
                     }
                   >
-                    清除筛选
+                    {t("inbox.filters.clear")}
                   </button>
                 </div>
               ) : (
@@ -601,14 +618,12 @@ export function InboxPage() {
                     <span className="orbit orbit-a" />
                     <span className="orbit orbit-b" />
                   </div>
-                  <span className="mono eyebrow">WAITING FOR THE FIRST SIGNAL</span>
-                  <h2>还没有第一条传言</h2>
-                  <p>
-                    从任意配置了 Apprise ntfys:// 地址的应用发送消息，它会立刻出现在这里；也可以先发一条测试消息验证接入。
-                  </p>
+                  <span className="mono eyebrow">{t("inbox.empty.eyebrow")}</span>
+                  <h2>{t("inbox.empty.title")}</h2>
+                  <p>{t("inbox.empty.body")}</p>
                   <button type="button" className="btn btn-primary" onClick={() => setTestOpen(true)}>
                     <SendIcon size={16} />
-                    发送测试消息
+                    {t("inbox.empty.action")}
                   </button>
                 </div>
               )
@@ -631,10 +646,10 @@ export function InboxPage() {
             {inbox.state.status === "ready" && inbox.state.items.length > 0 && (
               <div ref={sentinelRef} className="load-sentinel" aria-live="polite">
                 {inbox.loadingMore
-                  ? "正在加载更多…"
+                  ? t("inbox.loadingMore")
                   : inbox.state.nextCursor
-                    ? "继续滚动加载"
-                    : "已到最早一条"}
+                    ? t("inbox.scrollMore")
+                    : t("inbox.end")}
               </div>
             )}
           </div>
@@ -645,7 +660,7 @@ export function InboxPage() {
             <button
               type="button"
               className="detail-backdrop"
-              aria-label="关闭详情"
+              aria-label={t("inbox.detail.close")}
               onClick={() => applyParams({ id: null })}
             />
             <MessageDetail
@@ -667,7 +682,7 @@ export function InboxPage() {
         topics={topics}
         onClose={() => setTestOpen(false)}
         onSent={(topicName) => {
-          push(`测试消息已发送到 #${topicName}`, "success");
+          push(t("inbox.toast.testSent", { topic: topicName }), "success");
           inbox.refresh();
           void loadTopics();
           broadcast("test-send");
@@ -676,10 +691,10 @@ export function InboxPage() {
 
       <ConfirmDialog
         open={confirmClear}
-        eyebrow="CLEAR TOPIC"
-        title={`清空 #${filters.topic || "主题"}？`}
-        description="该主题下的全部消息与附件会被删除，且无法恢复。之后的发布不受影响。"
-        confirmLabel="清空"
+        eyebrow={t("inbox.confirm.clearEyebrow")}
+        title={t("inbox.confirm.clearTitle", { topic: filters.topic || t("nav.topics") })}
+        description={t("inbox.confirm.clearBody")}
+        confirmLabel={t("inbox.confirm.clearConfirm")}
         danger
         busy={clearing}
         onCancel={() => setConfirmClear(false)}
@@ -688,9 +703,9 @@ export function InboxPage() {
 
       <ConfirmDialog
         open={bulkDeleteOpen}
-        title={`删除选中的 ${selected.size} 条消息？`}
-        description="删除会同时回收附件，不可恢复。"
-        confirmLabel="删除消息"
+        title={t("inbox.confirm.deleteTitle", { count: selected.size })}
+        description={t("inbox.confirm.deleteBody")}
+        confirmLabel={t("inbox.confirm.deleteConfirm")}
         danger
         onCancel={() => setBulkDeleteOpen(false)}
         onConfirm={() => {

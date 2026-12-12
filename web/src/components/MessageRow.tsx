@@ -1,4 +1,5 @@
 import type { MessageItem } from "../api/types";
+import { translate } from "../i18n/messages";
 import { emojiList, formatAbsolute, formatBytes, formatRelative, unmatchedTags } from "../lib/format";
 import { FileIcon, PinIcon } from "./Icons";
 
@@ -22,7 +23,7 @@ function stripInlineMarkdown(value: string): string {
 function titleOf(item: MessageItem): string {
   if (item.title.trim()) return item.title.trim();
   const firstLine = stripInlineMarkdown(item.message).split(/[。！？.!?\n]/)[0];
-  return firstLine || "（无标题）";
+  return firstLine || translate("messageRow.untitled");
 }
 
 /** 列表摘要：按行清洗 Markdown 结构，跳过表格行与重复标题。 */
@@ -90,7 +91,7 @@ export function MessageRow({
           className="row-select"
           checked={selected}
           onChange={() => onSelect?.()}
-          aria-label="选择消息"
+          aria-label={translate("messageRow.select")}
         />
       )}
       <button type="button" className="message-hit" onClick={onOpen} aria-current={active}>
@@ -124,7 +125,11 @@ export function MessageRow({
                 {formatBytes(item.attachment.size)}
               </span>
             )}
-            <span className="sr-only">{`优先级 ${item.priority}${item.read ? "，已读" : "，未读"}`}</span>
+            <span className="sr-only">
+              {translate(item.read ? "messageRow.priority" : "messageRow.priorityUnread", {
+                priority: item.priority,
+              })}
+            </span>
           </span>
         </span>
       </button>
@@ -134,8 +139,8 @@ export function MessageRow({
         onClick={onTogglePin}
         disabled={pinning}
         aria-pressed={item.pinned}
-        aria-label={item.pinned ? "取消钉住" : "钉住消息"}
-        title={item.pinned ? "取消钉住" : "钉住消息"}
+        aria-label={translate(item.pinned ? "message.unpin" : "message.pin")}
+        title={translate(item.pinned ? "message.unpin" : "message.pin")}
       >
         <PinIcon size={15} />
       </button>

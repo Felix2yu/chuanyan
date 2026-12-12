@@ -8,25 +8,28 @@ import { AlertIcon, RefreshIcon, SendIcon } from "../components/Icons";
 import { PageHeader } from "../components/PageHeader";
 import { ToastViewport, useToast } from "../components/Toast";
 import { useEventStream } from "../hooks/useEventStream";
+import { useI18n } from "../i18n/I18nProvider";
+import type { MessageKey } from "../i18n/messages";
 import { formatAbsolute, formatNumber, formatRelative } from "../lib/format";
 
-const statusOptions: Array<{ value: DeliveryStatus | ""; label: string }> = [
-  { value: "", label: "全部" },
-  { value: "pending", label: "等待" },
-  { value: "retry", label: "重试" },
-  { value: "success", label: "成功" },
-  { value: "dead", label: "终止" },
+const statusOptions: Array<{ value: DeliveryStatus | ""; labelKey: MessageKey }> = [
+  { value: "", labelKey: "deliveries.filter.all" },
+  { value: "pending", labelKey: "deliveries.filter.pending" },
+  { value: "retry", labelKey: "deliveries.filter.retry" },
+  { value: "success", labelKey: "deliveries.filter.success" },
+  { value: "dead", labelKey: "deliveries.filter.dead" },
 ];
 
-const statusLabels: Record<DeliveryStatus, string> = {
-  pending: "等待投递",
-  retry: "等待重试",
-  success: "投递成功",
-  dead: "已终止",
+const statusLabels: Record<DeliveryStatus, MessageKey> = {
+  pending: "deliveries.status.pending",
+  retry: "deliveries.status.retry",
+  success: "deliveries.status.success",
+  dead: "deliveries.status.dead",
 };
 
 export function DeliveriesPage() {
   const { toast, push } = useToast();
+  const { t } = useI18n();
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [rules, setRules] = useState<Rule[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -60,11 +63,11 @@ export function DeliveriesPage() {
         setError("");
       } catch (err) {
         if (!alive.current) return;
-        setError(err instanceof Error ? err.message : "读取投递记录失败");
+        setError(err instanceof Error ? err.message : t("deliveries.loadFailed"));
         setStatus("error");
       }
     },
-    [filter, ruleFilter],
+    [filter, ruleFilter, t],
   );
 
   useEffect(() => {
@@ -95,7 +98,7 @@ export function DeliveriesPage() {
     setRetrying(delivery.id);
     try {
       await retryDelivery(delivery.id);
-      push("投递已重新入队", "success");
+      push(t("deliveries.toast.requeued"), "success");
       setSelected((current) =>
         current && current.id === delivery.id
           ? { ...current, status: "pending", attempts: 0, last_error: undefined }
@@ -103,7 +106,7 @@ export function DeliveriesPage() {
       );
       await load(true);
     } catch (err) {
-      push(err instanceof Error ? err.message : "重试投递失败", "danger");
+      push(err instanceof Error ? err.message : t("deliveries.toast.retryFailed"), "danger");
     } finally {
       setRetrying(null);
     }
@@ -112,42 +115,42 @@ export function DeliveriesPage() {
   return (
     <div className="page">
       <PageHeader
-        kicker="DELIVERIES"
-        title="投递"
-        description="规则触发的每一次外部投递都在这里留下现场：HTTP 状态、尝试次数、脱敏错误与人工重试。"
+        kicker={t("deliveries.eyebrow")}
+        title={t("deliveries.title")}
+        description={t("deliveries.description")}
         actions={
           <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={status === "loading"}>
             <RefreshIcon size={16} />
-            刷新
+            {t("deliveries.refresh")}
           </button>
         }
       />
 
       <div className="stat-grid stat-grid--4">
         <div className="stat-card">
-          <span className="mono stat-label">TOTAL</span>
+          <span className="mono stat-label">{t("deliveries.filter.all")}</span>
           <span className="stat-value">{formatNumber(counts.all ?? 0)}</span>
-          <span className="stat-hint">当前筛选结果</span>
+          <span className="stat-hint">{t("deliveries.stat.total")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">PENDING</span>
+          <span className="mono stat-label">{t("deliveries.filter.pending")}</span>
           <span className="stat-value">{formatNumber(counts.pending ?? 0)}</span>
-          <span className="stat-hint">等待首次投递</span>
+          <span className="stat-hint">{t("deliveries.stat.pending")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">RETRY</span>
+          <span className="mono stat-label">{t("deliveries.filter.retry")}</span>
           <span className="stat-value">{formatNumber(counts.retry ?? 0)}</span>
-          <span className="stat-hint">等待下一次重试</span>
+          <span className="stat-hint">{t("deliveries.stat.retry")}</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">FAILED</span>
+          <span className="mono stat-label">{t("deliveries.filter.dead")}</span>
           <span className="stat-value">{formatNumber((counts.dead ?? 0) + (counts.retry ?? 0))}</span>
-          <span className="stat-hint">需要关注或重试</span>
+          <span className="stat-hint">{t("deliveries.stat.failed")}</span>
         </div>
       </div>
 
       <section className="panel toolbar-panel">
-        <div className="segmented" role="tablist" aria-label="投递状态">
+        <div className="segmented" role="tablist" aria-label={t("deliveries.statusAria")}>
           {statusOptions.map((option) => (
             <button
               key={option.value || "all"}
@@ -157,18 +160,18 @@ export function DeliveriesPage() {
               className={`segment${filter === option.value ? " is-active" : ""}`}
               onClick={() => setFilter(option.value)}
             >
-              {option.label}
+              {t(option.labelKey)}
             </button>
           ))}
         </div>
         <label className="field toolbar-field">
-          <span className="field-label">规则</span>
+          <span className="field-label">{t("deliveries.rule")}</span>
           <select
             className="input"
             value={ruleFilter}
             onChange={(event) => setRuleFilter(event.target.value === "" ? "" : Number(event.target.value))}
           >
-            <option value="">全部规则</option>
+            <option value="">{t("deliveries.allRules")}</option>
             {rules.map((rule) => (
               <option key={rule.id} value={rule.id}>
                 {rule.name}
@@ -198,11 +201,11 @@ export function DeliveriesPage() {
               <SendIcon size={24} />
             </span>
           </div>
-          <h2>{filter || ruleFilter ? "没有符合条件的投递" : "还没有投递记录"}</h2>
+          <h2>
+            {filter || ruleFilter ? t("deliveries.empty.filteredTitle") : t("deliveries.empty.noneTitle")}
+          </h2>
           <p>
-            {filter || ruleFilter
-              ? "调整状态或规则筛选，或刷新查看最新结果。"
-              : "当已启用的规则命中消息时，投递记录会出现在这里。"}
+            {filter || ruleFilter ? t("deliveries.empty.filteredBody") : t("deliveries.empty.noneBody")}
           </p>
         </section>
       ) : (
@@ -210,23 +213,28 @@ export function DeliveriesPage() {
           {deliveries.map((delivery) => (
             <article className="panel delivery-card" key={delivery.id}>
               <button type="button" className="delivery-main" onClick={() => setSelected(delivery)}>
-                <span className={`status-badge is-${delivery.status}`}>{statusLabels[delivery.status]}</span>
+                <span className={`status-badge is-${delivery.status}`}>{t(statusLabels[delivery.status])}</span>
                 <span className="delivery-copy">
                   <span className="delivery-title">
-                    <strong>{delivery.rule_name || `规则 #${delivery.rule_id}`}</strong>
+                    <strong>
+                      {delivery.rule_name || t("deliveries.ruleFallback", { id: delivery.rule_id })}
+                    </strong>
                     <span className="mono delivery-message">{delivery.message_id}</span>
                   </span>
                   <span className="delivery-meta">
                     <span className="meta-inline">
-                      尝试 {delivery.attempts}/{delivery.max_attempts}
+                      {t("deliveries.attempts", {
+                        attempts: delivery.attempts,
+                        max: delivery.max_attempts,
+                      })}
                     </span>
                     {delivery.last_http_status !== undefined && (
                       <span className="meta-inline">HTTP {delivery.last_http_status}</span>
                     )}
                     <span className="meta-inline">
                       {delivery.completed_at
-                        ? `完成于 ${formatRelative(delivery.completed_at)}`
-                        : `更新于 ${formatRelative(delivery.updated_at)}`}
+                        ? t("deliveries.completedAt", { time: formatRelative(delivery.completed_at) })
+                        : t("deliveries.updatedAt", { time: formatRelative(delivery.updated_at) })}
                     </span>
                     {delivery.last_error && (
                       <span className="delivery-error" title={delivery.last_error}>
@@ -244,7 +252,7 @@ export function DeliveriesPage() {
                   disabled={delivery.status === "success" || retrying === delivery.id}
                 >
                   <RefreshIcon size={14} />
-                  {retrying === delivery.id ? "重试中…" : "重试"}
+                  {retrying === delivery.id ? t("deliveries.retrying") : t("deliveries.retry")}
                 </button>
               </div>
             </article>
@@ -254,15 +262,19 @@ export function DeliveriesPage() {
 
       <Dialog
         open={Boolean(selected)}
-        eyebrow="DELIVERY TRACE"
-        title={selected ? selected.rule_name || `规则 #${selected.rule_id}` : "投递详情"}
-        description="用于定位远端服务问题：关联规则与消息，并保留最近一次尝试结果。"
+        eyebrow={t("deliveries.detail.eyebrow")}
+        title={
+          selected
+            ? selected.rule_name || t("deliveries.ruleFallback", { id: selected.rule_id })
+            : t("deliveries.detail.title")
+        }
+        description={t("deliveries.detail.description")}
         onClose={() => setSelected(null)}
         footer={
           selected && (
             <>
               <button type="button" className="btn btn-secondary" onClick={() => setSelected(null)}>
-                关闭
+                {t("common.close")}
               </button>
               <button
                 type="button"
@@ -271,7 +283,7 @@ export function DeliveriesPage() {
                 disabled={selected.status === "success" || retrying === selected.id}
               >
                 <RefreshIcon size={15} />
-                {retrying === selected.id ? "重新入队中…" : "立即重试"}
+                {retrying === selected.id ? t("deliveries.detail.requeueing") : t("deliveries.detail.retryNow")}
               </button>
             </>
           )
@@ -280,48 +292,48 @@ export function DeliveriesPage() {
         {selected && (
           <div className="delivery-detail">
             <div className="delivery-status-row">
-              <span className={`status-badge is-${selected.status}`}>{statusLabels[selected.status]}</span>
-              <span className="mono">DELIVERY #{selected.id}</span>
+              <span className={`status-badge is-${selected.status}`}>{t(statusLabels[selected.status])}</span>
+              <span className="mono">{t("deliveries.detail.id", { id: selected.id })}</span>
             </div>
             <dl className="detail-facts delivery-facts">
               <div>
-                <dt>规则</dt>
+                <dt>{t("deliveries.rule")}</dt>
                 <dd>
                   {selected.rule_name || "—"}
                   <span className="mono"> #{selected.rule_id}</span>
                 </dd>
               </div>
               <div>
-                <dt>消息 ID</dt>
+                <dt>{t("deliveries.detail.messageId")}</dt>
                 <dd className="mono break-all">{selected.message_id}</dd>
               </div>
               <div>
-                <dt>尝试次数</dt>
+                <dt>{t("deliveries.detail.attempts")}</dt>
                 <dd>
                   {selected.attempts} / {selected.max_attempts}
                 </dd>
               </div>
               <div>
-                <dt>HTTP 状态</dt>
+                <dt>{t("deliveries.detail.httpStatus")}</dt>
                 <dd>{selected.last_http_status !== undefined ? selected.last_http_status : "—"}</dd>
               </div>
               <div>
-                <dt>创建时间</dt>
+                <dt>{t("deliveries.detail.createdAt")}</dt>
                 <dd className="mono">{formatAbsolute(selected.created_at)}</dd>
               </div>
               <div>
-                <dt>最近更新</dt>
+                <dt>{t("deliveries.detail.updatedAt")}</dt>
                 <dd className="mono">{formatAbsolute(selected.updated_at)}</dd>
               </div>
               {selected.next_attempt_at && (
                 <div>
-                  <dt>下次尝试</dt>
+                  <dt>{t("deliveries.detail.nextAttempt")}</dt>
                   <dd className="mono">{formatAbsolute(selected.next_attempt_at)}</dd>
                 </div>
               )}
               {selected.completed_at && (
                 <div>
-                  <dt>完成时间</dt>
+                  <dt>{t("deliveries.detail.completedAt")}</dt>
                   <dd className="mono">{formatAbsolute(selected.completed_at)}</dd>
                 </div>
               )}
@@ -329,22 +341,20 @@ export function DeliveriesPage() {
             <div className="delivery-error-block">
               <div className="delivery-error-head">
                 <AlertIcon size={16} />
-                <span>脱敏错误摘要</span>
+                <span>{t("deliveries.detail.errorTitle")}</span>
               </div>
-              <p>{selected.last_error || "没有错误信息。若状态为等待，说明投递尚未执行。"}</p>
+              <p>{selected.last_error || t("deliveries.detail.noError")}</p>
             </div>
-            <p className="field-hint">
-              错误摘要不会包含自定义请求头。修复远端服务或地址后，可直接重试；重试会重置尝试次数并保留记录。
-            </p>
+            <p className="field-hint">{t("deliveries.detail.errorHint")}</p>
           </div>
         )}
       </Dialog>
 
       <ConfirmDialog
         open={Boolean(pendingRetry)}
-        title="重新投递这条记录？"
-        description="会立即向目标地址再发一次请求；Webhook 接收端可能重复收到同一条消息，请确认对端可接受重复。"
-        confirmLabel="重新投递"
+        title={t("deliveries.confirm.title")}
+        description={t("deliveries.confirm.body")}
+        confirmLabel={t("deliveries.confirm.confirm")}
         busy={retrying !== null}
         onCancel={() => setPendingRetry(null)}
         onConfirm={() => {

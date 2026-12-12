@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { useI18n } from "../i18n/I18nProvider";
 import { CloseIcon } from "./Icons";
 
 export function Dialog({
@@ -24,6 +25,7 @@ export function Dialog({
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<Element | null>(null);
+  const { t } = useI18n();
   // onClose 每次渲染都是新的内联箭头；放进 ref，避免它变化导致下面的
   // effect 重跑、把焦点还给触发按钮再抢回对话框（表单会逐字失焦）。
   const onCloseRef = useRef(onClose);
@@ -93,7 +95,7 @@ export function Dialog({
             <h2>{title}</h2>
             {description && <p>{description}</p>}
           </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭对话框">
+          <button type="button" className="icon-button" onClick={onClose} aria-label={t("dialog.close")}>
             <CloseIcon size={18} />
           </button>
         </header>
@@ -107,11 +109,11 @@ export function Dialog({
 
 export function ConfirmDialog({
   open,
-  eyebrow = "CONFIRM",
+  eyebrow,
   title,
   description,
-  confirmLabel = "确认",
-  cancelLabel = "取消",
+  confirmLabel,
+  cancelLabel,
   danger = false,
   busy = false,
   onCancel,
@@ -128,10 +130,11 @@ export function ConfirmDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <Dialog
       open={open}
-      eyebrow={eyebrow}
+      eyebrow={eyebrow ?? t("dialog.confirmEyebrow")}
       title={title}
       description={typeof description === "string" ? description : undefined}
       onClose={busy ? () => {} : onCancel}
@@ -139,7 +142,7 @@ export function ConfirmDialog({
       footer={
         <>
           <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>
-            {cancelLabel}
+            {cancelLabel ?? t("common.cancel")}
           </button>
           <button
             type="button"
@@ -147,7 +150,7 @@ export function ConfirmDialog({
             onClick={onConfirm}
             disabled={busy}
           >
-            {busy ? "处理中…" : confirmLabel}
+            {busy ? t("dialog.busy") : (confirmLabel ?? t("common.confirm"))}
           </button>
         </>
       }

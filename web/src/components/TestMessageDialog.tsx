@@ -2,15 +2,17 @@ import { useEffect, useState } from "react";
 
 import { publishTestMessage } from "../api/messages";
 import type { TopicSummary } from "../api/types";
+import { useI18n } from "../i18n/I18nProvider";
+import type { MessageKey } from "../i18n/messages";
 import { Dialog } from "./Dialog";
 import { SendIcon } from "./Icons";
 
-const priorities = [
-  { value: 1, label: "1 · 最低" },
-  { value: 2, label: "2 · 较低" },
-  { value: 3, label: "3 · 默认" },
-  { value: 4, label: "4 · 较高" },
-  { value: 5, label: "5 · 紧急" },
+const priorityKeys: Array<{ value: number; labelKey: MessageKey }> = [
+  { value: 1, labelKey: "priority.1" },
+  { value: 2, labelKey: "priority.2" },
+  { value: 3, labelKey: "priority.3" },
+  { value: 4, labelKey: "priority.4" },
+  { value: 5, labelKey: "priority.5" },
 ];
 
 export function TestMessageDialog({
@@ -24,6 +26,7 @@ export function TestMessageDialog({
   onClose: () => void;
   onSent: (topic: string) => void;
 }) {
+  const { t } = useI18n();
   const [topic, setTopic] = useState("test");
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
@@ -41,11 +44,11 @@ export function TestMessageDialog({
   const submit = async () => {
     setError("");
     if (!topic.trim()) {
-      setError("请填写接收消息的主题");
+      setError(t("test.topicRequired"));
       return;
     }
     if (!message.trim()) {
-      setError("请填写消息正文");
+      setError(t("test.bodyRequired"));
       return;
     }
     setBusy(true);
@@ -66,7 +69,7 @@ export function TestMessageDialog({
       setTitle("");
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "测试消息发送失败");
+      setError(cause instanceof Error ? cause.message : t("test.failed"));
     } finally {
       setBusy(false);
     }
@@ -75,25 +78,25 @@ export function TestMessageDialog({
   return (
     <Dialog
       open={open}
-      eyebrow="TEST PUBLISH"
-      title="发送一条测试消息"
-      description="走与 Apprise 一致的投递路径，可用来验证接入与动作配置。"
+      eyebrow={t("test.eyebrow")}
+      title={t("test.title")}
+      description={t("test.description")}
       onClose={busy ? () => {} : onClose}
       footer={
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
-            取消
+            {t("common.cancel")}
           </button>
           <button type="button" className="btn btn-primary" onClick={() => void submit()} disabled={busy}>
             <SendIcon size={16} />
-            {busy ? "发送中…" : "发送"}
+            {busy ? t("test.sending") : t("test.send")}
           </button>
         </>
       }
     >
       <div className="form-grid">
         <label className="field">
-          <span className="field-label">主题</span>
+          <span className="field-label">{t("test.topic")}</span>
           <input
             className="input mono"
             list="publish-topic-options"
@@ -107,47 +110,47 @@ export function TestMessageDialog({
               <option key={item.name} value={item.name} />
             ))}
           </datalist>
-          <span className="field-hint">不存在时会自动创建。</span>
+          <span className="field-hint">{t("test.topicHint")}</span>
         </label>
 
         <label className="field">
-          <span className="field-label">标题（可选）</span>
+          <span className="field-label">{t("test.titleLabel")}</span>
           <input
             className="input"
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            placeholder="构建完成"
+            placeholder={t("test.titlePlaceholder")}
           />
         </label>
 
         <label className="field">
-          <span className="field-label">正文</span>
+          <span className="field-label">{t("test.body")}</span>
           <textarea
             className="input textarea"
             rows={5}
             value={message}
             onChange={(event) => setMessage(event.target.value)}
-            placeholder={"支持 Markdown：\n\n- 第一项\n- 第二项"}
+            placeholder={t("test.bodyPlaceholder")}
           />
         </label>
 
         <div className="form-row">
           <label className="field">
-            <span className="field-label">优先级</span>
+            <span className="field-label">{t("test.priority")}</span>
             <select
               className="input"
               value={priority}
               onChange={(event) => setPriority(Number(event.target.value))}
             >
-              {priorities.map((item) => (
+              {priorityKeys.map((item) => (
                 <option key={item.value} value={item.value}>
-                  {item.label}
+                  {t(item.labelKey)}
                 </option>
               ))}
             </select>
           </label>
           <label className="field">
-            <span className="field-label">标签（逗号分隔）</span>
+            <span className="field-label">{t("test.tags")}</span>
             <input
               className="input"
               value={tags}
@@ -163,7 +166,7 @@ export function TestMessageDialog({
             checked={markdown}
             onChange={(event) => setMarkdown(event.target.checked)}
           />
-          <span>按 Markdown 渲染正文</span>
+          <span>{t("test.markdown")}</span>
         </label>
 
         {error && (

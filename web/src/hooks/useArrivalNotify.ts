@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 
 import { getMessage } from "../api/messages";
+import { translate } from "../i18n/messages";
 
 const storageKey = "chuanyan.notify.arrival";
 
@@ -32,7 +33,7 @@ export function useArrivalNotify(): (id: string) => void {
     void getMessage(id)
       .then((detail) => {
         const body = (detail.message || detail.topic).slice(0, 160);
-        new Notification(detail.title || "传言", { body, tag: detail.id });
+        new Notification(detail.title || translate("app.name"), { body, tag: detail.id });
       })
       .catch(() => {
         // 取不到详情就放弃提醒，不打断主流程。

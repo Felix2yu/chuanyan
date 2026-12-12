@@ -7,6 +7,7 @@ import {
   setMessageRead,
 } from "../api/messages";
 import type { MessageItem } from "../api/types";
+import { translate } from "../i18n/messages";
 import { notifyWorkspace } from "./useEventStream";
 
 export type ListStatus = "loading" | "ready" | "error";
@@ -48,7 +49,7 @@ const initialState: InboxListState = {
 };
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "读取消息列表失败";
+  return error instanceof Error ? error.message : translate("inbox.listFailed");
 }
 
 function filterKeyOf(filters: InboxFilters): string {
