@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError } from "../api/client";
 import { executeAction, getMessage } from "../api/messages";
@@ -33,6 +33,14 @@ const retentionLabels: Record<string, string> = {
   forever: "永久保留",
   duration: "自定义时长",
 };
+
+const previewTextLimit = 256 * 1024;
+
+function isTextualAttachment(type: string | undefined): boolean {
+  if (!type) return false;
+  const media = type.split(";")[0].trim().toLowerCase();
+  return media.startsWith("text/") || media === "application/json" || media === "application/xml";
+}
 
 function safeExternal(url: string | undefined): string | null {
   if (!url) return null;
@@ -101,6 +109,9 @@ export function MessageDetail({
   );
   const [executingIndex, setExecutingIndex] = useState<number | null>(null);
   const [results, setResults] = useState<Record<number, ActionExecution>>({});
+  const [preview, setPreview] = useState<{ status: "idle" | "loading" | "ready" | "error"; text?: string; error?: string }>({
+    status: "idle",
+  });
   const autoReadRef = useRef<string>("");
   const deletingRef = useRef(false);
   const callbacksRef = useRef({ onMissing, onMarkRead, onTogglePin, onDelete, onToast });
@@ -242,6 +253,25 @@ export function MessageDetail({
       setPendingAction(null);
     }
   };
+
+  const handlePreviewAttachment = useCallback(async () => {
+    if (!detail?.attachment) return;
+    setPreview({ status: "loading" });
+    try {
+      const response = await fetch(attachmentPath(detail.attachment.url), { credentials: "same-origin" });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > previewTextLimit) {
+        throw new Error("附件过大，请下载后查看");
+      }
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
+      setPreview({ status: "ready", text });
+    } catch (err) {
+      setPreview({ status: "error", error: err instanceof Error ? err.message : "预览失败" });
+    }
+  }, [detail?.attachment]);
 
   return (
     <aside className="detail-pane" aria-label="消息详情">
@@ -401,15 +431,38 @@ export function MessageDetail({
                         {detail.attachment.type ? ` · ${detail.attachment.type}` : ""}
                       </small>
                     </span>
-                    <a
-                      className="btn btn-secondary"
-                      href={attachmentPath(detail.attachment.url)}
-                      download={detail.attachment.name}
-                    >
-                      下载
-                    </a>
+                    <div className="attachment-actions">
+                      {isTextualAttachment(detail.attachment.type) &&
+                        (detail.attachment.size ?? 0) <= previewTextLimit && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              if (preview.status === "ready") {
+                                setPreview({ status: "idle" });
+                                return;
+                              }
+                              void handlePreviewAttachment();
+                            }}
+                            disabled={preview.status === "loading"}
+                          >
+                            {preview.status === "loading" ? "读取中…" : preview.status === "ready" ? "收起预览" : "预览"}
+                          </button>
+                        )}
+                      <a
+                        className="btn btn-secondary"
+                        href={attachmentPath(detail.attachment.url)}
+                        download={detail.attachment.name}
+                      >
+                        下载
+                      </a>
+                    </div>
                   </div>
                 )}
+                {preview.status === "ready" && preview.text !== undefined && (
+                  <pre className="attachment-preview">{preview.text}</pre>
+                )}
+                {preview.status === "error" && <p className="form-error">{preview.error}</p>}
               </section>
             )}
 

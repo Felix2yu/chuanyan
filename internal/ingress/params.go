@@ -3,6 +3,7 @@ package ingress
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -28,59 +29,188 @@ type publishParams struct {
 	localUpload bool
 }
 
-// appriseJSON 是 Apprise 无附件投递使用的 JSON 正文。
-// 有附件时 Apprise 改为 POST /<topic>?filename=...，正文为附件原始字节。
-type appriseJSON struct {
-	Topic    string `json:"topic"`
-	Title    string `json:"title"`
-	Message  string `json:"message"`
-	Attach   string `json:"attach"`
-	Filename string `json:"filename"`
+// publishJSON 是 POST / 的 JSON 正文。字段与同名请求头等价，二者同时出现时请求头优先。
+type publishJSON struct {
+	Topic    string          `json:"topic"`
+	Title    string          `json:"title"`
+	Message  string          `json:"message"`
+	Attach   string          `json:"attach"`
+	Filename string          `json:"filename"`
+	Priority flexPriority    `json:"priority"`
+	Tags     []string        `json:"tags"`
+	Click    string          `json:"click"`
+	Icon     string          `json:"icon"`
+	Actions  json.RawMessage `json:"actions"`
+	Markdown bool            `json:"markdown"`
+	Delay    string          `json:"delay"`
+	Email    string          `json:"email"`
 }
 
-// parseCommon 解析 Apprise 通过 HTTP 头传递的参数。
-func parseCommon(r *http.Request) (*publishParams, error) {
-	priority, err := model.ParsePriority(strings.TrimSpace(r.Header.Get("X-Priority")))
-	if err != nil {
-		return nil, newPublishError(http.StatusBadRequest, "invalid priority parameter")
+// flexPriority 接受 ntfy 的两种写法：数字 1-5，或 min/low/default/high/max/urgent。
+type flexPriority struct {
+	set   bool
+	value int
+}
+
+func (p *flexPriority) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "null" {
+		return nil
 	}
-	tags, err := model.ParseTags(strings.TrimSpace(r.Header.Get("X-Tags")))
-	if err != nil {
-		return nil, newPublishError(http.StatusBadRequest, err.Error())
+	p.set = true
+	if strings.HasPrefix(raw, `"`) {
+		var name string
+		if err := json.Unmarshal(data, &name); err != nil {
+			return err
+		}
+		value, err := model.ParsePriority(name)
+		if err != nil {
+			return errors.New("priority must be 1-5 or min/low/default/high/max/urgent")
+		}
+		p.value = value
+		return nil
 	}
-	actions, err := model.ParseActions(strings.TrimSpace(r.Header.Get("X-Actions")))
-	if err != nil {
-		return nil, newPublishError(http.StatusBadRequest, err.Error())
+	var number int
+	if err := json.Unmarshal(data, &number); err != nil {
+		return err
 	}
-	return &publishParams{
-		priority: priority,
-		tags:     tags,
-		actions:  actions,
+	if number < 1 || number > 5 {
+		return errors.New("priority must be 1-5")
+	}
+	p.value = number
+	return nil
+}
+
+// headerMeta 保存请求头原文，供请求头优先的合并逻辑判断“是否显式提供”。
+type headerMeta struct {
+	priority string
+	tags     string
+	actions  string
+	click    string
+	icon     string
+	markdown string
+}
+
+// parseHeaderMeta 解析 Apprise 通过 HTTP 头传递的参数。
+// delay/email 当前不支持：静默忽略会让定时通知立即发出，因此显式拒绝。
+func parseHeaderMeta(r *http.Request) (*headerMeta, error) {
+	if value := strings.TrimSpace(r.Header.Get("X-Delay")); value != "" {
+		return nil, newPublishError(http.StatusBadRequest, "invalid request: delay is not supported")
+	}
+	if value := strings.TrimSpace(r.Header.Get("X-Email")); value != "" {
+		return nil, newPublishError(http.StatusBadRequest, "invalid request: email is not supported")
+	}
+	return &headerMeta{
+		priority: strings.TrimSpace(r.Header.Get("X-Priority")),
+		tags:     strings.TrimSpace(r.Header.Get("X-Tags")),
+		actions:  strings.TrimSpace(r.Header.Get("X-Actions")),
 		click:    strings.TrimSpace(r.Header.Get("X-Click")),
 		icon:     strings.TrimSpace(r.Header.Get("X-Icon")),
-		markdown: model.ParseBool(strings.TrimSpace(r.Header.Get("X-Markdown"))),
+		markdown: strings.TrimSpace(r.Header.Get("X-Markdown")),
 	}, nil
 }
 
-func parseJSONPublish(w http.ResponseWriter, r *http.Request, maxBytes int64) (*publishParams, error) {
-	params, err := parseCommon(r)
+func (h *headerMeta) apply(params *publishParams) error {
+	priority, err := model.ParsePriority(h.priority)
+	if err != nil {
+		return newPublishError(http.StatusBadRequest, "invalid priority parameter")
+	}
+	tags, err := model.ParseTags(h.tags)
+	if err != nil {
+		return newPublishError(http.StatusBadRequest, err.Error())
+	}
+	actions, err := model.ParseActions(h.actions)
+	if err != nil {
+		return newPublishError(http.StatusBadRequest, err.Error())
+	}
+	params.priority = priority
+	params.tags = tags
+	params.actions = actions
+	params.click = h.click
+	params.icon = h.icon
+	params.markdown = model.ParseBool(h.markdown)
+	return nil
+}
+
+// parseCommon 只解析请求头，供附件上传路径使用。
+func parseCommon(r *http.Request) (*publishParams, error) {
+	meta, err := parseHeaderMeta(r)
 	if err != nil {
 		return nil, err
 	}
-	var body appriseJSON
+	params := &publishParams{}
+	if err := meta.apply(params); err != nil {
+		return nil, err
+	}
+	return params, nil
+}
+
+// decodePublishBodies 读取一段或多段 JSON；支持 ntfy 的多行批量发布。
+func decodePublishBodies(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]publishJSON, error) {
 	reader := http.MaxBytesReader(w, r.Body, maxBytes*2)
-	if err := json.NewDecoder(reader).Decode(&body); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			return nil, newPublishError(http.StatusRequestEntityTooLarge, "message too large")
+	decoder := json.NewDecoder(reader)
+	decoder.DisallowUnknownFields()
+	var bodies []publishJSON
+	for decoder.More() {
+		var body publishJSON
+		if err := decoder.Decode(&body); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				return nil, newPublishError(http.StatusRequestEntityTooLarge, "message too large")
+			}
+			return nil, newPublishError(http.StatusBadRequest, "invalid request: "+strings.TrimPrefix(err.Error(), "json: "))
 		}
+		bodies = append(bodies, body)
+	}
+	if len(bodies) == 0 {
 		return nil, newPublishError(http.StatusBadRequest, "invalid request: expected JSON body")
+	}
+	return bodies, nil
+}
+
+// buildJSONParams 合并请求头与一份 JSON 正文；请求头优先，JSON 作为补充。
+func buildJSONParams(meta *headerMeta, body *publishJSON) (*publishParams, error) {
+	params := &publishParams{}
+	if err := meta.apply(params); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(body.Delay) != "" {
+		return nil, newPublishError(http.StatusBadRequest, "invalid request: delay is not supported")
+	}
+	if strings.TrimSpace(body.Email) != "" {
+		return nil, newPublishError(http.StatusBadRequest, "invalid request: email is not supported")
 	}
 	params.topic = strings.TrimSpace(body.Topic)
 	params.title = strings.TrimSpace(body.Title)
-	params.message = strings.TrimSpace(body.Message)
+	params.message = body.Message
 	params.attach = strings.TrimSpace(body.Attach)
 	params.filename = strings.TrimSpace(body.Filename)
+
+	if meta.priority == "" && body.Priority.set {
+		params.priority = body.Priority.value
+	}
+	if meta.tags == "" && len(body.Tags) > 0 {
+		if err := model.ValidateTags(body.Tags); err != nil {
+			return nil, newPublishError(http.StatusBadRequest, err.Error())
+		}
+		params.tags = body.Tags
+	}
+	if meta.actions == "" && len(body.Actions) > 0 {
+		actions, err := model.ParseActions(string(body.Actions))
+		if err != nil {
+			return nil, newPublishError(http.StatusBadRequest, err.Error())
+		}
+		params.actions = actions
+	}
+	if meta.click == "" {
+		params.click = strings.TrimSpace(body.Click)
+	}
+	if meta.icon == "" {
+		params.icon = strings.TrimSpace(body.Icon)
+	}
+	if meta.markdown == "" {
+		params.markdown = body.Markdown
+	}
 	if err := params.finish(); err != nil {
 		return nil, err
 	}
@@ -94,7 +224,7 @@ func parseAttachmentPublish(r *http.Request, topic string) (*publishParams, erro
 	}
 	params.topic = topic
 	params.title = strings.TrimSpace(r.URL.Query().Get("title"))
-	params.message = strings.TrimSpace(r.URL.Query().Get("message"))
+	params.message = r.URL.Query().Get("message")
 	params.filename = strings.TrimSpace(r.URL.Query().Get("filename"))
 	if params.filename == "" {
 		return nil, newPublishError(http.StatusBadRequest, "invalid request: filename is required")
@@ -154,4 +284,16 @@ func attachmentName(filename, attach string) string {
 		return "attachment"
 	}
 	return base
+}
+
+// indexedError 为批量发布中的失败标注序号，便于定位是哪一条。
+func indexedError(index, total int, err error) error {
+	if total <= 1 {
+		return err
+	}
+	var publishErr *publishError
+	if errors.As(err, &publishErr) {
+		return newPublishError(publishErr.status, fmt.Sprintf("message %d: %s", index+1, publishErr.message))
+	}
+	return err
 }

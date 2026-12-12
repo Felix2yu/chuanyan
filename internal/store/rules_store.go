@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Rule 是转发规则的持久化表示；敏感请求头与签名密钥只保存加密结果，不参与读取。
@@ -157,6 +158,35 @@ func (s *Store) DeleteRule(ctx context.Context, id int64) error {
 // RuleHeadersEnc 返回规则的加密请求头；未配置时返回空串。
 func (s *Store) RuleHeadersEnc(ctx context.Context, id int64) (string, error) {
 	return ruleEncryptedField(ctx, s.db, "headers_enc", id, "查询规则请求头失败")
+}
+
+// RuleHeadersEncMany 批量返回规则的加密请求头，避免列表页逐条查询。
+func (s *Store) RuleHeadersEncMany(ctx context.Context, ids []int64) (map[int64]string, error) {
+	result := make(map[int64]string, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for index, id := range ids {
+		args[index] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(headers_enc, '') FROM rules WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("批量查询规则请求头失败: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var encoded string
+		if err := rows.Scan(&id, &encoded); err != nil {
+			return nil, fmt.Errorf("读取规则请求头失败: %w", err)
+		}
+		if encoded != "" {
+			result[id] = encoded
+		}
+	}
+	return result, rows.Err()
 }
 
 // RuleSigningSecretEnc 返回规则的加密签名密钥；未配置时返回空串。

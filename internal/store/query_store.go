@@ -60,6 +60,7 @@ type MessageListItem struct {
 	Message       model.Message
 	ReadAt        *int64
 	Pinned        bool
+	Archived      bool
 	OriginTokenID *int64
 	OriginName    string
 }
@@ -125,7 +126,7 @@ const topicSummarySelect = `
 	SELECT t.name, t.display_name, t.description, t.retention_mode, t.retention_seconds,
 	       t.created_at, t.updated_at, t.last_message_at,
 	       COALESCE(SUM(CASE WHEN ms.deleted_at IS NULL THEN 1 ELSE 0 END), 0),
-	       COALESCE(SUM(CASE WHEN ms.deleted_at IS NULL AND ms.read_at IS NULL THEN 1 ELSE 0 END), 0),
+	       COALESCE(SUM(CASE WHEN ms.deleted_at IS NULL AND ms.archived_at IS NULL AND ms.read_at IS NULL THEN 1 ELSE 0 END), 0),
 	       COALESCE(SUM(CASE WHEN ms.deleted_at IS NULL AND ms.pinned = 1 THEN 1 ELSE 0 END), 0)
 	FROM topics t
 	LEFT JOIN message_state ms ON ms.topic_id = t.id`
@@ -194,6 +195,91 @@ type TopicUpdate struct {
 	Description      *string
 	RetentionMode    *string
 	RetentionSeconds *int64
+}
+
+// CreateTopic 创建主题；已存在时返回 ErrExists。
+func (s *Store) CreateTopic(ctx context.Context, name, displayName, description string, now int64) error {
+	result, err := s.db.ExecContext(ctx, `
+		INSERT INTO topics (name, display_name, description, retention_mode, retention_seconds, created_at, updated_at)
+		VALUES (?, ?, ?, 'inherit', 0, ?, ?)
+		ON CONFLICT(name) DO NOTHING`,
+		name, displayName, description, now, now)
+	if err != nil {
+		return fmt.Errorf("创建主题失败: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取创建结果失败: %w", err)
+	}
+	if affected == 0 {
+		return ErrExists
+	}
+	return nil
+}
+
+// DeleteTopic 删除主题及其消息、投影、附件记录与投递记录；返回待删除的附件文件键。
+func (s *Store) DeleteTopic(ctx context.Context, name string) ([]string, int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var topicID int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM topics WHERE name = ?`, name).Scan(&topicID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, ErrNotFound
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询主题失败: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT storage_key FROM attachments
+		WHERE message_id IN (SELECT id FROM messages WHERE topic_id = ?)`, topicID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询主题附件失败: %w", err)
+	}
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return nil, 0, fmt.Errorf("读取主题附件失败: %w", err)
+		}
+		keys = append(keys, key)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM deliveries WHERE message_id IN (SELECT id FROM messages WHERE topic_id = ?)`, topicID); err != nil {
+		return nil, 0, fmt.Errorf("删除主题投递记录失败: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE topic_id = ?)`, topicID); err != nil {
+		return nil, 0, fmt.Errorf("删除主题附件记录失败: %w", err)
+	}
+	deleted, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE topic_id = ?`, topicID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("删除主题消息失败: %w", err)
+	}
+	count, err := deleted.RowsAffected()
+	if err != nil {
+		return nil, 0, fmt.Errorf("读取删除消息计数失败: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM message_state WHERE topic_id = ?`, topicID); err != nil {
+		return nil, 0, fmt.Errorf("删除主题投影失败: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM topics WHERE id = ?`, topicID); err != nil {
+		return nil, 0, fmt.Errorf("删除主题失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("提交删除主题事务失败: %w", err)
+	}
+	return keys, count, nil
 }
 
 // UpdateTopic 在一个事务中更新主题显示信息与保留策略，必要时重算未钉住消息的到期时间。
@@ -292,7 +378,7 @@ func (s *Store) TopicNames(ctx context.Context) ([]string, error) {
 const messageColumns = `
 	m.seq, m.id, m.sequence_id, m.event, m.time, m.expires_at, m.title, m.body, m.priority,
 	m.tags_json, m.click, m.icon, m.actions_json, m.content_type, m.attachment_json,
-	ms.read_at, ms.pinned, m.origin_token_id, COALESCE(tk.name, ''), t.name`
+	ms.read_at, ms.pinned, ms.archived_at IS NOT NULL, m.origin_token_id, COALESCE(tk.name, ''), t.name`
 
 const messageJoins = `
 	FROM messages m
@@ -302,27 +388,30 @@ const messageJoins = `
 
 const messageSelect = "SELECT " + messageColumns + messageJoins
 
-// QueryMessages 按条件查询当前消息投影，使用内部 seq 倒序游标分页。
-func (s *Store) QueryMessages(ctx context.Context, filter MessageFilter) (*MessagePage, error) {
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 50
+// messageFilterClauses 把过滤条件翻译成 SQL（不含游标与分页），列表与导出共用。
+func messageFilterClauses(filter MessageFilter) ([]string, []any) {
+	clauses := []string{"ms.deleted_at IS NULL", "m.event = ?"}
+	args := []any{model.EventMessage}
+	if filter.Status == "archived" {
+		clauses = append(clauses, "ms.archived_at IS NOT NULL")
+	} else {
+		// 归档消息默认不出现在列表与未读统计里。
+		clauses = append(clauses, "ms.archived_at IS NULL")
 	}
-	if limit > 200 {
-		limit = 200
-	}
-	var (
-		clauses = []string{"ms.deleted_at IS NULL", "m.event = ?"}
-		args    = []any{model.EventMessage}
-	)
 	if filter.Topic != "" {
 		clauses = append(clauses, "t.name = ?")
 		args = append(args, filter.Topic)
 	}
 	if filter.Query != "" {
-		clauses = append(clauses, `(m.title LIKE ? ESCAPE '\' OR m.body LIKE ? ESCAPE '\')`)
-		pattern := "%" + escapeLike(filter.Query) + "%"
-		args = append(args, pattern, pattern)
+		if len([]rune(filter.Query)) >= 3 {
+			// trigram 索引做子串匹配；引号包裹避免把用户输入当成 FTS 语法。
+			clauses = append(clauses, "m.id IN (SELECT message_id FROM message_fts WHERE message_fts MATCH ?)")
+			args = append(args, `"`+strings.ReplaceAll(filter.Query, `"`, `""`)+`"`)
+		} else {
+			clauses = append(clauses, `(m.title LIKE ? ESCAPE '\' OR m.body LIKE ? ESCAPE '\')`)
+			pattern := "%" + escapeLike(filter.Query) + "%"
+			args = append(args, pattern, pattern)
+		}
 	}
 	if filter.Priority != nil {
 		clauses = append(clauses, "m.priority = ?")
@@ -342,6 +431,19 @@ func (s *Store) QueryMessages(ctx context.Context, filter MessageFilter) (*Messa
 		clauses = append(clauses, "ms.pinned = ?")
 		args = append(args, boolInt(*filter.Pinned))
 	}
+	return clauses, args
+}
+
+// QueryMessages 按条件查询当前消息投影，使用内部 seq 倒序游标分页。
+func (s *Store) QueryMessages(ctx context.Context, filter MessageFilter) (*MessagePage, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	clauses, args := messageFilterClauses(filter)
 	if filter.Cursor > 0 {
 		clauses = append(clauses, "m.seq < ?")
 		args = append(args, filter.Cursor)
@@ -372,6 +474,32 @@ func (s *Store) QueryMessages(ctx context.Context, filter MessageFilter) (*Messa
 		page.NextCursor = page.Items[limit-1].Seq
 	}
 	return page, nil
+}
+
+// ExportMessages 按过滤条件导出消息（无游标），最多 maxRows 条。
+func (s *Store) ExportMessages(ctx context.Context, filter MessageFilter, maxRows int) ([]MessageListItem, error) {
+	if maxRows <= 0 {
+		maxRows = 100000
+	}
+	clauses, args := messageFilterClauses(filter)
+	query := messageSelect + "\n\tWHERE " + strings.Join(clauses, " AND ") + `
+	ORDER BY m.seq DESC
+	LIMIT ?`
+	args = append(args, maxRows)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("导出消息失败: %w", err)
+	}
+	defer rows.Close()
+	items := make([]MessageListItem, 0, 256)
+	for rows.Next() {
+		item, err := scanMessageItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *item)
+	}
+	return items, rows.Err()
 }
 
 // MessageDetailByID 返回单条消息详情；不存在或已删除时返回 ErrNotFound。
@@ -407,13 +535,14 @@ func (s *Store) MessageDetailByID(ctx context.Context, id string, globalFallback
 }
 
 // MessageTarget 把当前消息 ID 解析为主题与 sequence，用于状态变更。
+// 已删除的消息仍能解析，删除接口据此实现幂等；其余操作由服务层返回 ErrNotFound。
 func (s *Store) MessageTarget(ctx context.Context, id string) (string, string, error) {
 	var topic, sequenceID string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT t.name, ms.sequence_id
 		FROM message_state ms
 		JOIN topics t ON t.id = ms.topic_id
-		WHERE ms.current_message_id = ? AND ms.deleted_at IS NULL`, id).Scan(&topic, &sequenceID)
+		WHERE ms.current_message_id = ?`, id).Scan(&topic, &sequenceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -436,6 +565,7 @@ func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 		attachment sql.NullString
 		readAt     sql.NullInt64
 		pinned     int
+		archived   int
 		originID   sql.NullInt64
 		origin     string
 	)
@@ -443,7 +573,7 @@ func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 		&item.Seq, &item.Message.ID, &item.Message.SequenceID, &item.Message.Event,
 		&item.Message.Time, &expiresAt, &item.Message.Title, &item.Message.Message,
 		&item.Message.Priority, &tags, &click, &icon, &actions, &content, &attachment,
-		&readAt, &pinned, &originID, &origin, &item.Message.Topic,
+		&readAt, &pinned, &archived, &originID, &origin, &item.Message.Topic,
 	}
 	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
@@ -468,6 +598,7 @@ func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 		}
 		item.Message.Attachment = &value
 	}
+	item.Archived = archived == 1
 	if readAt.Valid {
 		item.ReadAt = &readAt.Int64
 	}

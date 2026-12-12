@@ -33,17 +33,18 @@ type RuleBridge interface {
 
 // Server 持有 HTTP 层依赖。
 type Server struct {
-	cfg         config.Config
-	store       *store.Store
-	auth        *auth.Service
-	message     *message.Service
-	attachments *attachment.Store
-	hub         *stream.Hub
-	cipher      *secret.Cipher
-	bridge      RuleBridge
-	httpClient  *http.Client
-	logger      *slog.Logger
-	limiter     *loginLimiter
+	cfg            config.Config
+	store          *store.Store
+	auth           *auth.Service
+	message        *message.Service
+	attachments    *attachment.Store
+	hub            *stream.Hub
+	cipher         *secret.Cipher
+	bridge         RuleBridge
+	httpClient     *http.Client
+	logger         *slog.Logger
+	limiter        *loginLimiter
+	ingressLimiter *rateLimiter
 }
 
 // Option 定制 HTTP 层可选依赖。
@@ -73,14 +74,15 @@ func New(cfg config.Config, st *store.Store, authService *auth.Service, messageS
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	server := &Server{
-		cfg:         cfg,
-		store:       st,
-		auth:        authService,
-		message:     messageService,
-		attachments: attachments,
-		hub:         hub,
-		logger:      logger,
-		limiter:     newLoginLimiter(5, 5*time.Minute),
+		cfg:            cfg,
+		store:          st,
+		auth:           authService,
+		message:        messageService,
+		attachments:    attachments,
+		hub:            hub,
+		logger:         logger,
+		limiter:        newLoginLimiter(5, 5*time.Minute),
+		ingressLimiter: newRateLimiter(cfg.IngressRate, cfg.IngressBurst),
 		httpClient: &http.Client{
 			Timeout: cfg.HTTPTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -99,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/v1/auth/rotate-admin", s.authed("", true, s.handleRotateAdmin))
 	mux.HandleFunc("GET /api/v1/auth/me", s.authed("", false, s.handleMe))
 	mux.HandleFunc("GET /api/v1/tokens", s.authed("", true, s.handleListTokens))
 	mux.HandleFunc("POST /api/v1/tokens", s.authed("", true, s.handleCreateToken))
@@ -108,12 +111,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/topics", s.authed("", true, s.handleListTopics))
 	mux.HandleFunc("GET /api/v1/discovery", s.authed("", true, s.handleDiscovery))
 	mux.HandleFunc("GET /api/v1/topics/{name}", s.authed("", true, s.handleGetTopic))
+	mux.HandleFunc("POST /api/v1/topics", s.authed("", true, s.handleCreateTopic))
+	mux.HandleFunc("DELETE /api/v1/topics/{name}", s.authed("", true, s.handleDeleteTopicAdmin))
 	mux.HandleFunc("PATCH /api/v1/topics/{name}", s.authed("", true, s.handleUpdateTopic))
 	mux.HandleFunc("POST /api/v1/topics/{name}/clear", s.authed("", true, s.handleClearTopic))
 	mux.HandleFunc("GET /api/v1/messages", s.authed("", true, s.handleListMessages))
 	mux.HandleFunc("GET /api/v1/messages/{id}", s.authed("", true, s.handleGetMessage))
 	mux.HandleFunc("PUT /api/v1/messages/{id}/read", s.authed("", true, s.handleSetMessageRead))
 	mux.HandleFunc("POST /api/v1/messages/{id}/pin", s.authed("", true, s.handleSetMessagePinned))
+	mux.HandleFunc("PUT /api/v1/messages/{id}/archive", s.authed("", true, s.handleSetMessageArchived))
+	mux.HandleFunc("POST /api/v1/messages/batch", s.authed("", true, s.handleBatchMessages))
+	mux.HandleFunc("GET /api/v1/messages/export", s.authed("", true, s.handleExportMessages))
 	mux.HandleFunc("DELETE /api/v1/messages/{id}", s.authed("", true, s.handleDeleteMessageAdmin))
 	mux.HandleFunc("POST /api/v1/messages/read-all", s.authed("", true, s.handleReadAll))
 	mux.HandleFunc("GET /api/v1/settings", s.authed("", true, s.handleGetSettings))
@@ -130,7 +138,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/deliveries", s.authed("", true, s.handleListDeliveries))
 	mux.HandleFunc("POST /api/v1/deliveries/{id}/retry", s.authed("", true, s.handleRetryDelivery))
 	ingressHandler := ingress.New(s.message, s.auth, s.store, s.attachments,
-		s.cfg.MaxMessageBytes, s.cfg.MaxAttachmentBytes, s.cfg.MaxTotalAttachmentBytes, s.logger)
+		s.cfg.MaxMessageBytes, s.cfg.MaxAttachmentBytes, s.cfg.MaxTotalAttachmentBytes, s.cfg.BaseURL, s.logger)
 	ingressHandler.Register(mux)
 	files := ingressHandler.FileHandler()
 	mux.Handle("/", static.Handler())
@@ -149,10 +157,41 @@ func (s *Server) Handler() http.Handler {
 			}
 			mux.ServeHTTP(w, r)
 		default:
+			if isUnsupportedNtfyRequest(r) {
+				s.handleUnsupportedNtfy(w, r)
+				return
+			}
 			mux.ServeHTTP(w, r)
 		}
 	})
-	return securityHeaders(withRequestID(s.withAccessLog(csrfProtect(handler))))
+	return securityHeaders(withRequestID(s.withAccessLog(csrfProtect(s.withIngressLimit(handler)))))
+}
+
+// unsupportedNtfyActions 是 ntfy 的订阅/状态端点；本版不实现，显式拒绝。
+var unsupportedNtfyActions = map[string]bool{
+	"json": true, "sse": true, "ws": true, "raw": true,
+	"publish": true, "send": true, "trigger": true, "auth": true,
+}
+
+// isUnsupportedNtfyRequest 识别会落到 SPA 回退的 ntfy 请求，避免它们得到 200 HTML。
+func isUnsupportedNtfyRequest(r *http.Request) bool {
+	trimmed := strings.Trim(r.URL.Path, "/")
+	if r.Method == http.MethodPut {
+		// SPA 只用 GET；单段路径的 PUT 只可能是 ntfy 发布。
+		return trimmed != "" && !strings.Contains(trimmed, "/")
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		return false
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 || parts[0] == "" {
+		return false
+	}
+	return unsupportedNtfyActions[parts[1]]
+}
+
+func (s *Server) handleUnsupportedNtfy(w http.ResponseWriter, r *http.Request) {
+	writeError(w, http.StatusNotImplemented, "not_supported", "该 ntfy 端点不受支持；投递请使用 POST / 或 POST /<topic>")
 }
 
 // isAPIPath 判断请求是否指向管理 API 命名空间。
@@ -180,6 +219,19 @@ func (s *Server) authed(permission string, adminOnly bool, next authedHandler) h
 		}
 		next(w, r, identity)
 	}
+}
+
+// handleRotateAdmin 生成新的管理员令牌；令牌只出现在本次响应中。
+func (s *Server) handleRotateAdmin(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+	token, err := s.auth.RotateAdmin(r.Context())
+	if err != nil {
+		s.logger.Error("轮换管理员令牌失败", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "轮换管理员令牌失败")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	s.logger.Warn("管理员令牌已轮换：旧令牌与全部会话立即失效")
+	writeData(w, http.StatusOK, map[string]any{"token": token})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +352,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, _ *auth.Id
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	// 半开连接会让 Fprintf 永久阻塞并占住 goroutine；每次写前刷新写超时。
+	controller := http.NewResponseController(w)
+	refreshDeadline := func() {
+		_ = controller.SetWriteDeadline(time.Now().Add(35 * time.Second))
+	}
+	refreshDeadline()
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, "event: open\ndata: {\"authenticated\":true}\n\n")
 	flusher.Flush()
@@ -321,11 +379,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, _ *auth.Id
 			if err != nil {
 				continue
 			}
+			refreshDeadline()
 			if _, err := fmt.Fprintf(w, "event: message\ndata: %s\n\n", payload); err != nil {
 				return
 			}
 			flusher.Flush()
 		case <-ticker.C:
+			refreshDeadline()
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}
@@ -375,6 +435,7 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -393,8 +454,25 @@ func securityHeaders(next http.Handler) http.Handler {
 // csrfProtect 拒绝管理 API 的跨站写请求，Bearer/Basic 调用不受浏览器环境限制。
 func csrfProtect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") && auth.IsUnsafeMethod(r.Method) && !auth.SameOrigin(r) {
+		if !auth.IsUnsafeMethod(r.Method) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		_, cookieErr := r.Cookie(auth.SessionCookieName)
+		hasSession := cookieErr == nil
+		// 投递入口也接受会话 Cookie（测试发送），因此带 Cookie 的写请求同样校验来源。
+		if !isAPIPath(r.URL.Path) && !hasSession {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !auth.SameOrigin(r) {
 			writeError(w, http.StatusForbidden, "forbidden", "拒绝跨站写请求")
+			return
+		}
+		// 浏览器写请求一定带 Origin 或 Sec-Fetch-Site；带会话 Cookie 却两者都缺，
+		// 无法证明来源，按跨站处理。Bearer 客户端不受影响。
+		if hasSession && strings.TrimSpace(r.Header.Get("Origin")) == "" && strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")) == "" {
+			writeError(w, http.StatusForbidden, "forbidden", "拒绝缺少来源信息的写请求")
 			return
 		}
 		next.ServeHTTP(w, r)

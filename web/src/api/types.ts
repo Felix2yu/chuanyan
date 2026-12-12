@@ -100,6 +100,7 @@ export interface MessageItem {
   read: boolean;
   read_at?: number;
   pinned: boolean;
+  archived: boolean;
   origin?: MessageOrigin;
   cursor: number;
 }
@@ -154,7 +155,7 @@ export interface Rule {
   source_pattern: string;
   min_priority: number;
   required_tags: string[];
-  action_type: "webhook" | "topic";
+  action_type: "webhook" | "apprise" | "topic";
   target_topic?: string;
   webhook_url?: string;
   method?: string;
@@ -171,7 +172,7 @@ export interface RulePayload {
   source_pattern: string;
   min_priority: number;
   required_tags: string[];
-  action_type: "webhook" | "topic";
+  action_type: "webhook" | "apprise" | "topic";
   target_topic?: string;
   webhook_url?: string;
   method?: string;
@@ -231,7 +232,7 @@ export interface SettingsUpdateResult {
 export interface CleanupStats {
   at: number;
   projections: number;
-  control_events: number;
+  events: number;
   attachments: number;
 }
 

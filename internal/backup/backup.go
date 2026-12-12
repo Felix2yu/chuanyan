@@ -3,13 +3,18 @@ package backup
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -18,7 +23,21 @@ const (
 	dbFileName     = "chuanyan.db"
 	secretFileName = "secret.key"
 	attachmentsDir = "attachments"
+	manifestName   = "manifest.json"
+	tempPrefix     = ".upload-"
 )
+
+type manifestFile struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+type manifest struct {
+	FormatVersion int            `json:"format_version"`
+	CreatedAt     string         `json:"created_at"`
+	Files         []manifestFile `json:"files"`
+}
 
 // Run 把数据目录导出为 zip 写到 w。
 //
@@ -63,11 +82,24 @@ func Run(dataDir string, w io.Writer, log io.Writer) error {
 	}
 
 	zw := zip.NewWriter(w)
-	files := 0
-	add := func(dst, src string) error {
-		info, err := os.Stat(src)
+	entries := make([]manifestFile, 0, 16)
+	add := func(dst, src string, optional bool) error {
+		f, err := os.Open(src)
+		if err != nil {
+			// 附件可能在清理器并行删除；单个文件消失不应让整次备份失败。
+			if optional && errors.Is(err, fs.ErrNotExist) {
+				fmt.Fprintf(log, "跳过已消失的附件 %s\n", dst)
+				return nil
+			}
+			return err
+		}
+		defer f.Close()
+		info, err := f.Stat()
 		if err != nil {
 			return err
+		}
+		if info.IsDir() {
+			return nil
 		}
 		hdr, err := zip.FileInfoHeader(info)
 		if err != nil {
@@ -79,22 +111,19 @@ func Run(dataDir string, w io.Writer, log io.Writer) error {
 		if err != nil {
 			return err
 		}
-		f, err := os.Open(src)
+		hasher := sha256.New()
+		written, err := io.Copy(io.MultiWriter(fw, hasher), f)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		if _, err := io.Copy(fw, f); err != nil {
-			return err
-		}
-		files++
+		entries = append(entries, manifestFile{Name: dst, Size: written, SHA256: hex.EncodeToString(hasher.Sum(nil))})
 		return nil
 	}
 
-	if err := add(dbFileName, snapshot); err != nil {
+	if err := add(dbFileName, snapshot, false); err != nil {
 		return fmt.Errorf("打包数据库: %w", err)
 	}
-	if err := add(secretFileName, secretPath); err != nil {
+	if err := add(secretFileName, secretPath, false); err != nil {
 		return fmt.Errorf("打包密钥: %w", err)
 	}
 
@@ -109,18 +138,36 @@ func Run(dataDir string, w io.Writer, log io.Writer) error {
 		if d.IsDir() {
 			return nil
 		}
+		// 上传中的临时文件不属于数据，打进去只会让恢复多出垃圾。
+		if strings.HasPrefix(d.Name(), tempPrefix) {
+			return nil
+		}
 		rel, err := filepath.Rel(dataDir, path)
 		if err != nil {
 			return err
 		}
-		return add(filepath.ToSlash(rel), path)
+		return add(filepath.ToSlash(rel), path, true)
 	}); err != nil {
 		return fmt.Errorf("打包附件: %w", err)
+	}
+
+	manifestHeader := &zip.FileHeader{Name: manifestName, Method: zip.Deflate}
+	manifestHeader.SetModTime(time.Now())
+	manifestWriter, err := zw.CreateHeader(manifestHeader)
+	if err != nil {
+		return fmt.Errorf("写入清单: %w", err)
+	}
+	if err := json.NewEncoder(manifestWriter).Encode(manifest{
+		FormatVersion: 1,
+		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
+		Files:         entries,
+	}); err != nil {
+		return fmt.Errorf("写入清单: %w", err)
 	}
 
 	if err := zw.Close(); err != nil {
 		return fmt.Errorf("写出备份: %w", err)
 	}
-	fmt.Fprintf(log, "已打包 %d 个文件\n", files)
+	fmt.Fprintf(log, "已打包 %d 个文件（含 manifest.json）\n", len(entries))
 	return nil
 }

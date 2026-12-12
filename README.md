@@ -1,6 +1,22 @@
 # 传言 Chuanyan
 
-单用户个人通知与消息桥梁：提供 Apprise 可识别的 `ntfy://` / `ntfys://` 投递入口，内置 Web 管理界面、保留清理与 Webhook/主题转发。单个 Go 二进制内嵌前端与 SQLite，无外部数据库依赖。
+单用户个人通知与消息桥梁：提供 `chuanyan://` / `chuanyans://` 投递入口（兼容 Python Apprise 的 `ntfy://` / `ntfys://` 请求形状），内置 Web 管理界面、保留清理与 Webhook/Apprise/主题转发。收件箱支持归档、批量操作、导出与全文检索（含文本附件内容）；单个 Go 二进制内嵌前端与 SQLite，无外部数据库依赖。
+
+## 投递协议
+
+投递契约以 `chuanyan://` 客户端（`apprise-go` 的 `internal/notify/chuanyan.go`）为准，完整字段矩阵、认证方式、响应与限制见 [docs/protocol.md](docs/protocol.md)。
+
+```bash
+# Bearer：推荐写法
+apprise -t "构建完成" -b "全部通过" "chuanyan://你的主机:8090/app-demo?token=tk_你的应用令牌"
+# ntfys：经 TLS 反向代理时使用
+apprise -t "告警" -b "磁盘 92%" "chuanyans://notify.example.com/app-demo?token=tk_你的应用令牌"
+```
+
+服务端只读取 `Authorization` 头；URL 里的 `?token=` 由 Apprise 客户端转换为 Bearer 头，不是服务端的查询参数认证。
+
+- JSON 字段与同名请求头等价（请求头优先）；支持一次 POST 多行 JSON，逐条落库并返回 `ids`。
+- 不支持 `delay` / `email`：会返回 `400`，客户端在构造目标时也会直接报错，不会静默忽略。
 
 ## 本地构建与运行
 
@@ -23,13 +39,15 @@ CHUANYAN_ADMIN_TOKEN=tk_你的管理员令牌 \
 | `CHUANYAN_DATA_DIR` | 用户配置目录下 `chuanyan` | 数据目录 |
 | `CHUANYAN_ADMIN_TOKEN` | 空 | 首次启动引导令牌，须以 `tk_` 开头且至少 16 个字符；已初始化后忽略 |
 | `CHUANYAN_BASE_URL` | 空 | 反向代理外部地址，用于 Cookie `Secure` 判断 |
-| `CHUANYAN_MAX_MESSAGE_BYTES` | `65536` | 单条消息正文上限 |
+| `CHUANYAN_MAX_MESSAGE_BYTES` | `262144` | 单条消息正文上限（256 KiB） |
 | `CHUANYAN_MAX_ATTACHMENT_BYTES` | `15728640` | 单个附件上限 |
-| `CHUANYAN_MAX_TOTAL_ATTACHMENT_BYTES` | `0` | 附件总占用上限，`0` 表示不限制 |
+| `CHUANYAN_MAX_TOTAL_ATTACHMENT_BYTES` | `1073741824` | 附件总占用上限（1 GiB），`0` 表示不限制 |
 | `CHUANYAN_RETENTION_SECONDS` | `0` | 全局保留秒数，`0` 表示永久；管理端可改 |
 | `CHUANYAN_CLEANUP_INTERVAL` | `15m` | 清理周期，启动时总会先清理一次 |
 | `CHUANYAN_HTTP_TIMEOUT` | `10s` | Webhook/动作请求超时 |
 | `CHUANYAN_SHUTDOWN_TIMEOUT` | `10s` | 优雅退出等待时间 |
+| `CHUANYAN_INGRESS_RATE` | `2` | 投递入口每秒恢复的请求数（按令牌或来源 IP） |
+| `CHUANYAN_INGRESS_BURST` | `40` | 投递入口允许的瞬时突发请求数 |
 
 ## 数据目录、备份与恢复
 
@@ -44,11 +62,14 @@ $CHUANYAN_DATA_DIR/
 └── attachments/       # 本地附件原始文件
 ```
 
-- 在线一致性备份（推荐）：`./bin/chuanyan backup > backup.zip`。stdout 只输出 zip 数据，进度与错误走 stderr；容器内用 `docker exec chuanyan /app/chuanyan backup > backup.zip`。导出内容包含 `chuanyan.db`（`VACUUM INTO` 事务一致快照）、`secret.key` 与 `attachments/`；数据库不存在时报错且不创建空库。
+- 恢复：先停止服务，再执行 `./bin/chuanyan restore < backup.zip`（目标已有数据库时需加 `--force`，会覆盖现有库、密钥与附件目录）。恢复会校验 `manifest.json` 的 SHA-256，并拒绝任何越出数据目录的路径。
+- 在线一致性备份（推荐）：`./bin/chuanyan backup > backup.zip`。stdout 只输出 zip 数据，进度与错误走 stderr；容器内用 `docker exec chuanyan /app/chuanyan backup > backup.zip`。导出内容包含 `chuanyan.db`（`VACUUM INTO` 事务一致快照）、`secret.key`、`attachments/` 与 `manifest.json`（文件清单与 SHA-256）；`.upload-*` 临时文件不打包，与清理器并发时单个附件消失会跳过；数据库不存在时报错且不创建空库。
 - 停机一致性备份：停止进程后复制整个数据目录。
 - 手工在线备份：先执行 `sqlite3 chuanyan.db ".backup 'backup.db'"`，再复制 `secret.key` 与 `attachments/`；恢复时替换数据库并删除旧的 `-wal`/`-shm`。
 - 丢失 `secret.key` 会导致已保存的 Webhook 敏感头与 HMAC 签名密钥无法解密；丢失 `attachments/` 会导致附件记录存在但下载 404。
+- 清理周期会回收附件目录中已无数据库记录的孤儿文件（含超过 1 小时的 `.upload-*` 临时文件），并广播变更让在线页面刷新。
 - 重启恢复：SQLite 与附件先落盘再广播，正常停机或异常重启后均以数据库为准；待投递任务会从 `deliveries` 恢复。
+- 同一 `sequence_id` 的重发不会复活已删除消息；删除接口幂等，重复删除返回成功。
 
 ## 出站 Webhook 签名（接收端约定）
 
@@ -69,6 +90,16 @@ $CHUANYAN_DATA_DIR/
 4. 密钥不在 API 响应中回显，只返回 `signing_configured` 标志。密钥更新对新投递立即生效；接收端如需平滑轮换，应在过渡期同时接受新旧两个密钥。
 
 Go 接收端可直接使用 `github.com/Felix2yu/chuanyan/internal/bridge.VerifyWebhookSignature(secret, signature, timestamp, body, time.Now(), 0)`；其他语言的等价实现只需按上述规范串计算。未配置签名密钥的规则不发送这两个请求头；密钥解密失败时投递失败关闭，不会发送未签名请求。
+
+## 规则动作
+
+规则在消息提交后异步执行，动作有三种：
+
+- **主题转发**：把消息复制到另一个主题，带桥接深度与路径环路保护。
+- **Webhook**：`GET/POST/PUT/PATCH/DELETE`，可自定义请求头并做 HMAC 签名（见下节）。
+- **Apprise**：向 Apprise API 发送 `POST` JSON `{"title","body","type"}`，`type` 按优先级映射为 `info` / `warning` / `failure`，可复用自定义请求头做目标端认证（不支持签名密钥）。
+
+规则列表支持复制（不含加密请求头与签名密钥）、导出为 JSON 与从 JSON 导入。收件箱可按当前筛选导出 CSV/JSON，CSV 会为 `= + - @` 开头的单元格加前缀单引号防公式注入。
 
 ## 本机应用发现
 
@@ -96,19 +127,24 @@ curl --noproxy '*' http://127.0.0.1:8090/healthz
 
 ## 安全边界
 
-- 无公开注册入口：仅管理员令牌换取 Web 会话；应用令牌按 `publish|subscribe|manage` 与主题模式授权，撤销立即生效。
-- 客户端认证只接受 `Authorization: Bearer <token>` 与 Basic（令牌放在密码或用户名位，兼容 Apprise）；`?token=` 与 `X-Chuanyan-Token` 不是本版接口，旧客户端须改用 Authorization 头。
+- 无公开注册入口：仅管理员令牌换取 Web 会话；应用令牌按 `publish|subscribe` 与主题模式授权，撤销立即生效。
+- 客户端认证只接受 `Authorization: Bearer <token>` 与 Basic（令牌放在密码或用户名位，兼容 Apprise）；服务端不读取查询参数或 `X-Chuanyan-Token`，旧客户端须改用 Authorization 头。Apprise URL 中的 `?token=` 由客户端转成 Bearer 头，与本限制不冲突。
 - 会话 Cookie 为 `HttpOnly`、`SameSite=Strict`；管理 API 的非安全方法拒绝跨站写请求。
 - 附件下载强制认证并校验主题授权；仅安全光栅图片允许内联预览，SVG/HTML 等强制下载，响应附带 CSP 沙箱。
 - 远程 `Attach` 只保存 URL、不主动抓取；Webhook 与测试目标由管理员显式配置并限制为 `http(s)`。若部署在不可信环境，请通过防火墙限制服务可访问的出站地址，避免管理员配置指向内网元数据服务。
 - 反向代理部署时请覆盖而非追加 `X-Forwarded-For`，避免客户端伪造来源 IP 绕过登录限流。
+- 附件下载地址优先使用 `CHUANYAN_BASE_URL`，未配置才回退请求 `Host`，避免 `Host` 头注入；`Content-Disposition` 同时给出 ASCII 回退与 RFC 5987 转义。
+- 管理 API 响应带 `Cache-Control: no-store`；带会话 Cookie 的写请求必须带 `Origin` 或 `Sec-Fetch-Site`，否则按跨站拒绝。
+- 投递入口按令牌或来源 IP 限流（默认 2 req/s、突发 40），超限返回 `429`；管理 API 不受该限流影响。
+- 管理员令牌可在设置页轮换：旧令牌与全部 Web 会话立即失效，新令牌只显示一次。
 - 访问日志只记录方法、路径、状态与耗时，不记录查询参数、正文、令牌或附件内容。
 
 ## 运维观测
 
 - `GET /healthz`：仅返回 `{"status":"ok"|"unavailable"}`，不泄露路径、SQL 或版本。
 - 结构化日志包含 `request_id`、`duration_ms`；清理任务输出不含正文的计数；投递错误会脱敏 URL 并截断。
-- 管理端 `GET /api/v1/maintenance` 返回最近清理统计与附件占用；`GET /api/v1/overview` 同时给出版本与待投递数量。
+- 管理端 `GET /api/v1/maintenance` 返回最近清理统计与附件占用；`GET /api/v1/overview` 同时给出版本与待投递数量。空跑的清理不会覆盖上一次有效统计。
+- 消息搜索使用 FTS5 trigram：≥3 个字符走索引子串匹配，1–2 个字符回退 `LIKE`，中文同样适用。
 
 ## 验证
 
@@ -119,4 +155,4 @@ go test -race ./...
 make build
 ```
 
-端到端验证（Apprise 1.9.6 经 `ntfy://` / `ntfys://` 投递）见 `make interop`。
+端到端验证（Apprise 1.9.6 经 `ntfy://` / `ntfys://` 投递）见 `make interop`。协议契约与 `chuanyan://` 的字段矩阵见 [docs/protocol.md](docs/protocol.md)；基于 `apprise-go` golden 请求的契约测试在阶段 1 接入（见 `REVIEW_2026-12-12.md`）。

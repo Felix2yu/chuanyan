@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { apiRequest } from "../api/client";
+
 export interface StreamEvent {
   event: string;
   topic: string;
@@ -30,6 +32,7 @@ export function useEventStream(handlers: StreamHandlers): StreamStatus {
     let source: EventSource | null = null;
     let stopped = false;
     let everOpened = false;
+    let lastProbe = 0;
 
     const connect = () => {
       source = new EventSource("/api/v1/events");
@@ -51,6 +54,13 @@ export function useEventStream(handlers: StreamHandlers): StreamStatus {
       source.addEventListener("error", () => {
         if (stopped) return;
         setStatus(source?.readyState === EventSource.CLOSED ? "closed" : "reconnecting");
+        // EventSource 不暴露状态码；重新连接失败时轻探一次会话，
+        // 401 会触发全局 unauthorized 事件跳到登录页。限频避免重连风暴。
+        const now = Date.now();
+        if (everOpened && now - lastProbe > 10_000) {
+          lastProbe = now;
+          void apiRequest("/auth/me").catch(() => undefined);
+        }
       });
     };
 

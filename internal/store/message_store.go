@@ -25,26 +25,28 @@ type AttachmentRecord struct {
 
 // MessageRecord 是一次待提交的消息事件，包含当前投影所需的全部字段。
 type MessageRecord struct {
-	ID            string
-	Topic         string
-	SequenceID    string
-	Event         string
-	Time          int64
-	ExpiresAt     *int64
-	Title         string
-	Body          string
-	Priority      int
-	Tags          []string
-	Click         string
-	Icon          string
-	Actions       []*model.Action
-	ContentType   string
-	Attachment    *model.Attachment
-	File          *AttachmentRecord
-	OriginTokenID int64
-	BridgeDepth   int
-	BridgePath    []int64
-	RootMessageID string
+	ID          string
+	Topic       string
+	SequenceID  string
+	Event       string
+	Time        int64
+	ExpiresAt   *int64
+	Title       string
+	Body        string
+	Priority    int
+	Tags        []string
+	Click       string
+	Icon        string
+	Actions     []*model.Action
+	ContentType string
+	Attachment  *model.Attachment
+	// AttachmentText 是文本附件的正文，仅用于全文检索，不对外返回。
+	AttachmentText string
+	File           *AttachmentRecord
+	OriginTokenID  int64
+	BridgeDepth    int
+	BridgePath     []int64
+	RootMessageID  string
 }
 
 // CurrentMessage 是某个逻辑消息的当前投影及单用户状态。
@@ -98,13 +100,14 @@ func (s *Store) PublishMessage(ctx context.Context, record MessageRecord) (err e
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
 			id, topic_id, sequence_id, event, time, expires_at, title, body, priority,
-			tags_json, click, icon, actions_json, content_type, attachment_json,
+			tags_json, click, icon, actions_json, content_type, attachment_json, attachment_text,
 			cacheable, origin_token_id, bridge_depth, bridge_path_json, root_message_id, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
 		record.ID, topicID, record.SequenceID, record.Event, record.Time, record.ExpiresAt,
 		record.Title, record.Body, record.Priority, string(tags), nullableString(record.Click),
 		nullableString(record.Icon), string(actions), nullableString(record.ContentType),
-		attachment, nullableTokenID(record.OriginTokenID), record.BridgeDepth, bridgePath,
+		attachment, nullableString(record.AttachmentText),
+		nullableTokenID(record.OriginTokenID), record.BridgeDepth, bridgePath,
 		nullableString(record.RootMessageID), record.Time)
 	if err != nil {
 		return fmt.Errorf("写入消息失败: %w", err)
@@ -127,7 +130,7 @@ func (s *Store) PublishMessage(ctx context.Context, record MessageRecord) (err e
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(topic_id, sequence_id) DO UPDATE SET
 			current_message_id = excluded.current_message_id,
-			deleted_at = NULL,
+			-- 已删除的消息保持删除：用户删掉的通知不应被同 sequence 的重发复活。
 			updated_at = excluded.updated_at`,
 		topicID, record.SequenceID, record.ID, record.Time)
 	if err != nil {

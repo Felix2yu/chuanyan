@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -76,6 +78,11 @@ func (r *statusRecorder) Write(data []byte) (int, error) {
 	return r.ResponseWriter.Write(data)
 }
 
+// Unwrap 让 http.ResponseController 能拿到底层 ResponseWriter（SSE 写超时需要）。
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 func (r *statusRecorder) Flush() {
 	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
@@ -140,6 +147,88 @@ func (l *loginLimiter) reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.attempts, key)
+}
+
+// rateLimiter 是投递入口的令牌桶：rate 为每秒恢复的令牌数，burst 为桶容量。
+// 按令牌哈希或来源 IP 计，避免单个泄露令牌或单个来源写满磁盘。
+type rateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*rateBucket
+	rate    float64
+	burst   float64
+	now     func() time.Time
+}
+
+type rateBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func newRateLimiter(rate float64, burst int) *rateLimiter {
+	if rate <= 0 {
+		rate = 1
+	}
+	if burst <= 0 {
+		burst = 1
+	}
+	return &rateLimiter{buckets: make(map[string]*rateBucket), rate: rate, burst: float64(burst), now: time.Now}
+}
+
+func (l *rateLimiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	bucket := l.buckets[key]
+	if bucket == nil {
+		if len(l.buckets) > 4096 {
+			l.pruneLocked(now)
+		}
+		l.buckets[key] = &rateBucket{tokens: l.burst - 1, last: now}
+		return true
+	}
+	if elapsed := now.Sub(bucket.last).Seconds(); elapsed > 0 {
+		bucket.tokens = math.Min(l.burst, bucket.tokens+elapsed*l.rate)
+		bucket.last = now
+	}
+	if bucket.tokens < 1 {
+		return false
+	}
+	bucket.tokens--
+	return true
+}
+
+func (l *rateLimiter) pruneLocked(now time.Time) {
+	idle := l.burst/l.rate*2 + 60
+	for key, bucket := range l.buckets {
+		if now.Sub(bucket.last).Seconds() > idle {
+			delete(l.buckets, key)
+		}
+	}
+}
+
+// withIngressLimit 限制投递入口（非管理 API 的 POST）的请求速率。
+func (s *Server) withIngressLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || isAPIPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !s.ingressLimiter.allow(ingressKey(r)) {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, "too_many_requests", "投递过于频繁，请稍后重试")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ingressKey 优先按凭据计流（同一令牌在 NAT 后仍单独限流），否则按来源 IP。
+func ingressKey(r *http.Request) string {
+	if header := strings.TrimSpace(r.Header.Get("Authorization")); header != "" {
+		sum := sha256.Sum256([]byte(header))
+		return "token:" + hex.EncodeToString(sum[:8])
+	}
+	return "ip:" + clientIP(r)
 }
 
 // clientIP 返回用于登录限流的来源地址。只有本机反向代理传入的 X-Forwarded-For

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { clearTopic, discoverApps, listTopics, updateTopic, type TopicPatch } from "../api/admin";
+import {
+  clearTopic,
+  createTopic,
+  deleteTopic,
+  discoverApps,
+  listTopics,
+  updateTopic,
+  type TopicPatch,
+} from "../api/admin";
 import type { DiscoveredApp, TopicSummary } from "../api/types";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { InlineError, Skeleton } from "../components/Feedback";
@@ -65,6 +73,12 @@ export function TopicsPage() {
   const [discoverData, setDiscoverData] = useState<{ root: string; apps: DiscoveredApp[] } | null>(null);
   const [discoverLoading, setDiscoverLoading] = useState(false);
   const [discoverError, setDiscoverError] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm, setCreateForm] = useState({ name: "", displayName: "", description: "" });
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<TopicSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setStatus((current) => (current === "ready" ? current : "loading"));
@@ -144,6 +158,48 @@ export function TopicsPage() {
     }
   };
 
+  const handleCreate = async () => {
+    const name = createForm.name.trim();
+    if (!name) {
+      setCreateError("主题名不能为空");
+      return;
+    }
+    setCreating(true);
+    setCreateError("");
+    try {
+      await createTopic({
+        name,
+        display_name: createForm.displayName.trim(),
+        description: createForm.description.trim(),
+      });
+      setCreateOpen(false);
+      setCreateForm({ name: "", displayName: "", description: "" });
+      await load(true);
+      notifyWorkspace();
+      push(`主题 #${name} 已创建`, "success");
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "创建主题失败");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const result = await deleteTopic(deleteTarget.name);
+      push(`主题 #${deleteTarget.name} 已删除，清理 ${formatNumber(result.messages)} 条消息`, "success");
+      setDeleteTarget(null);
+      await load(true);
+      notifyWorkspace();
+    } catch (err) {
+      push(err instanceof Error ? err.message : "删除主题失败", "danger");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const handleClear = async () => {
     if (!clearTarget) return;
     setClearing(true);
@@ -187,6 +243,10 @@ export function TopicsPage() {
         description="主题是传言里的频段：消息发布到这里，保留策略、显示名与清理动作也在这里管理。"
         actions={
           <div className="page-actions-group">
+            <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+              <HashIcon size={16} />
+              新建主题
+            </button>
             <button type="button" className="btn btn-secondary" onClick={openDiscover}>
               <SearchIcon size={16} />
               发现应用
@@ -292,6 +352,9 @@ export function TopicsPage() {
                 >
                   <TrashIcon size={15} />
                   清空
+                </button>
+                <button type="button" className="btn btn-danger-ghost" onClick={() => setDeleteTarget(topic)}>
+                  删除
                 </button>
               </div>
             </article>
@@ -469,6 +532,69 @@ export function TopicsPage() {
         busy={clearing}
         onCancel={() => setClearTarget(null)}
         onConfirm={() => void handleClear()}
+      />
+
+      <Dialog
+        open={createOpen}
+        eyebrow="NEW TOPIC"
+        title="新建主题"
+        description="主题名创建后不可修改；也可以直接向新主题发布一条消息，让它自动出现。"
+        onClose={() => (creating ? undefined : setCreateOpen(false))}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setCreateOpen(false)} disabled={creating}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => void handleCreate()} disabled={creating}>
+              {creating ? "创建中…" : "创建主题"}
+            </button>
+          </>
+        }
+      >
+        <div className="form-grid">
+          <label className="field">
+            <span className="field-label">主题名</span>
+            <input
+              className="input mono"
+              value={createForm.name}
+              maxLength={64}
+              placeholder="例如：home-lab"
+              onChange={(event) => setCreateForm((current) => ({ ...current, name: event.target.value }))}
+            />
+            <span className="field-hint">只允许字母、数字、下划线、点与短横线。</span>
+          </label>
+          <label className="field">
+            <span className="field-label">显示名称（可选）</span>
+            <input
+              className="input"
+              value={createForm.displayName}
+              maxLength={120}
+              onChange={(event) => setCreateForm((current) => ({ ...current, displayName: event.target.value }))}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">说明（可选）</span>
+            <textarea
+              className="input"
+              rows={3}
+              value={createForm.description}
+              maxLength={2000}
+              onChange={(event) => setCreateForm((current) => ({ ...current, description: event.target.value }))}
+            />
+          </label>
+          {createError && <p className="form-error">{createError}</p>}
+        </div>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`删除主题「${deleteTarget?.display_name || deleteTarget?.name || ""}」？`}
+        description={`会永久删除该主题的 ${formatNumber(deleteTarget?.message_count ?? 0)} 条消息、附件与投递记录，不可恢复。`}
+        confirmLabel="删除主题"
+        danger
+        busy={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleDelete()}
       />
 
       <ToastViewport toast={toast} />

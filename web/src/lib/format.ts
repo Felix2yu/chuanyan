@@ -88,8 +88,22 @@ export function attachmentPath(url: string): string {
   }
 }
 
+// 与后端 inlineSafeImageTypes 保持一致：只有光栅图允许内联，SVG/HTML 强制下载。
+const inlineImageTypes = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+]);
+
 export function isImageType(type: string | undefined): boolean {
-  return Boolean(type && type.toLowerCase().startsWith("image/"));
+  if (!type) return false;
+  const mediaType = type.split(";")[0].trim().toLowerCase();
+  return inlineImageTypes.has(mediaType);
 }
 
 export function isMarkdownType(type: string | undefined): boolean {

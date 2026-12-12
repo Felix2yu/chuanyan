@@ -13,14 +13,13 @@ import { formatAbsolute, formatRelative } from "../lib/format";
 const permissionOptions = [
   { value: "publish", label: "发布", hint: "向主题发送消息" },
   { value: "subscribe", label: "订阅", hint: "读取消息与实时事件" },
-  { value: "manage", label: "管理", hint: "调用管理 API" },
 ];
 
 type SampleKind = "curl" | "apprise" | "json";
 
 const sampleTabs: Array<{ value: SampleKind; label: string; hint: string }> = [
   { value: "curl", label: "curl 投递", hint: "最常见的一条命令" },
-  { value: "apprise", label: "Apprise", hint: "通知聚合工具" },
+  { value: "apprise", label: "Apprise", hint: "chuanyan:// 协议（旧版 Apprise 用 ntfy://）" },
   { value: "json", label: "JSON 请求体", hint: "接入自己的脚本" },
 ];
 
@@ -49,7 +48,7 @@ async function copyText(value: string): Promise<boolean> {
 function buildSamples(token: string, topic: string): Record<SampleKind, string> {
   const base = window.location.origin;
   const host = window.location.host;
-  const appriseScheme = window.location.protocol === "https:" ? "ntfys" : "ntfy";
+  const appriseScheme = window.location.protocol === "https:" ? "chuanyans" : "chuanyan";
   const jsonBody = JSON.stringify(
     {
       topic,
@@ -71,7 +70,7 @@ function buildSamples(token: string, topic: string): Record<SampleKind, string> 
     apprise: [
       `apprise -t "来自传言的测试" \\`,
       `  -b "如果看到这条消息，说明令牌与主题配置可用。" \\`,
-      `  "${appriseScheme}://${token}@${host}/${topic}"`,
+      `  "${appriseScheme}://${host}/${topic}?token=${token}"`,
     ].join("\n"),
     json: `POST ${base}/  ·  Authorization: Bearer ${token}\nX-Priority: high  ·  X-Tags: chuanyan\n\n${jsonBody}`,
   };
@@ -99,6 +98,7 @@ export function TokensPage() {
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState("");
   const [secret, setSecret] = useState<TokenCreated | null>(null);
+  const [confirmCloseSecret, setConfirmCloseSecret] = useState(false);
   const [sampleTopic, setSampleTopic] = useState("");
   const [sampleTab, setSampleTab] = useState<SampleKind>("curl");
   const [revokeTarget, setRevokeTarget] = useState<TokenMeta | null>(null);
@@ -451,10 +451,7 @@ export function TokensPage() {
         eyebrow="ONE-TIME SECRET"
         title="保存令牌秘密"
         description="关闭此窗口后将无法再次查看完整令牌。请把它存进应用配置或密码管理器。"
-        onClose={() => {
-          setSecret(null);
-          setSampleTopic("");
-        }}
+        onClose={() => setConfirmCloseSecret(true)}
         footer={
           <button
             type="button"
@@ -541,6 +538,20 @@ export function TokensPage() {
         busy={revoking}
         onCancel={() => setRevokeTarget(null)}
         onConfirm={() => void handleRevoke()}
+      />
+
+      <ConfirmDialog
+        open={confirmCloseSecret}
+        title="关闭后无法再次查看"
+        description="完整令牌只显示这一次。确认已复制或保存到应用配置后再关闭。"
+        confirmLabel="仍然关闭"
+        danger
+        onCancel={() => setConfirmCloseSecret(false)}
+        onConfirm={() => {
+          setConfirmCloseSecret(false);
+          setSecret(null);
+          setSampleTopic("");
+        }}
       />
 
       <ToastViewport toast={toast} />

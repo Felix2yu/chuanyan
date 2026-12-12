@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { listDeliveries, listRules, retryDelivery } from "../api/admin";
 import type { Delivery, DeliveryStatus, Rule } from "../api/types";
-import { Dialog } from "../components/Dialog";
+import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { InlineError, Skeleton } from "../components/Feedback";
 import { AlertIcon, RefreshIcon, SendIcon } from "../components/Icons";
 import { PageHeader } from "../components/PageHeader";
@@ -35,6 +35,7 @@ export function DeliveriesPage() {
   const [ruleFilter, setRuleFilter] = useState<number | "">("");
   const [selected, setSelected] = useState<Delivery | null>(null);
   const [retrying, setRetrying] = useState<number | null>(null);
+  const [pendingRetry, setPendingRetry] = useState<Delivery | null>(null);
   const alive = useRef(true);
 
   useEffect(() => {
@@ -239,7 +240,7 @@ export function DeliveriesPage() {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => void handleRetry(delivery)}
+                  onClick={() => setPendingRetry(delivery)}
                   disabled={delivery.status === "success" || retrying === delivery.id}
                 >
                   <RefreshIcon size={14} />
@@ -266,7 +267,7 @@ export function DeliveriesPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => void handleRetry(selected)}
+                onClick={() => setPendingRetry(selected)}
                 disabled={selected.status === "success" || retrying === selected.id}
               >
                 <RefreshIcon size={15} />
@@ -338,6 +339,20 @@ export function DeliveriesPage() {
           </div>
         )}
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(pendingRetry)}
+        title="重新投递这条记录？"
+        description="会立即向目标地址再发一次请求；Webhook 接收端可能重复收到同一条消息，请确认对端可接受重复。"
+        confirmLabel="重新投递"
+        busy={retrying !== null}
+        onCancel={() => setPendingRetry(null)}
+        onConfirm={() => {
+          const target = pendingRetry;
+          setPendingRetry(null);
+          if (target) void handleRetry(target);
+        }}
+      />
 
       <ToastViewport toast={toast} />
     </div>

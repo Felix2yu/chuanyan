@@ -105,6 +105,30 @@ func (s *Store) ListTokens(ctx context.Context) ([]Token, error) {
 	return tokens, rows.Err()
 }
 
+// RotateAdminToken 替换管理员令牌的哈希与前缀；不存在时返回 ErrNotFound。
+func (s *Store) RotateAdminToken(ctx context.Context, hash, prefix string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE tokens SET token_hash = ?, prefix = ? WHERE is_admin = 1`, hash, prefix)
+	if err != nil {
+		return fmt.Errorf("更新管理员令牌失败: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteSessions 清空全部 Web 会话，用于管理员令牌轮换后强制重新登录。
+func (s *Store) DeleteSessions(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+		return fmt.Errorf("清理会话失败: %w", err)
+	}
+	return nil
+}
+
 // RevokeToken 撤销非管理员令牌；已撤销或不存在时返回 ErrNotFound。
 func (s *Store) RevokeToken(ctx context.Context, id int64, now int64) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE tokens SET revoked_at = ? WHERE id = ? AND is_admin = 0 AND revoked_at IS NULL`, now, id)

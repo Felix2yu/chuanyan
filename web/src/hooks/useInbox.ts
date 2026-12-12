@@ -14,7 +14,7 @@ export type ListStatus = "loading" | "ready" | "error";
 export interface InboxFilters {
   topic: string;
   q: string;
-  status: "" | "unread" | "read";
+  status: "" | "unread" | "read" | "archived";
   priority: number | null;
   tag: string;
   pinned: boolean | null;
@@ -154,9 +154,10 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
     }
   }, []);
 
-  const handleSignal = useCallback(() => {
+  // newMessage 为 false 时（已读/删除/清理等控制事件）只刷新，不计入“N 条新信号”。
+  const handleSignal = useCallback((newMessage = true) => {
     const current = stateRef.current;
-    if (current.status === "ready" && current.pages > 1) {
+    if (newMessage && current.status === "ready" && current.pages > 1) {
       setPendingSignal((count) => count + 1);
     } else {
       void loadFirst("silent");

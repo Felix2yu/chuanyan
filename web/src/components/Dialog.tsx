@@ -24,6 +24,12 @@ export function Dialog({
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<Element | null>(null);
+  // onClose 每次渲染都是新的内联箭头；放进 ref，避免它变化导致下面的
+  // effect 重跑、把焦点还给触发按钮再抢回对话框（表单会逐字失焦）。
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -35,7 +41,7 @@ export function Dialog({
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !cardRef.current) return;
@@ -62,7 +68,7 @@ export function Dialog({
         restoreRef.current.focus();
       }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

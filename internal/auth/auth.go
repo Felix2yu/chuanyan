@@ -24,8 +24,6 @@ const (
 	PermissionPublish = "publish"
 	// PermissionSubscribe 允许订阅消息。
 	PermissionSubscribe = "subscribe"
-	// PermissionManage 允许访问管理能力。
-	PermissionManage = "manage"
 
 	// SessionCookieName 是管理员 Web 会话 Cookie。
 	SessionCookieName = "chuanyan_session"
@@ -122,7 +120,7 @@ func (s *Service) BootstrapAdmin(ctx context.Context, adminToken string, logger 
 		Name:          "管理员",
 		Prefix:        TokenPrefix(raw),
 		TokenHash:     HashToken(raw),
-		Permissions:   []string{PermissionPublish, PermissionSubscribe, PermissionManage},
+		Permissions:   []string{PermissionPublish, PermissionSubscribe},
 		TopicPatterns: []string{"*"},
 		IsAdmin:       true,
 		CreatedAt:     s.now().Unix(),
@@ -186,6 +184,22 @@ func (s *Service) Login(ctx context.Context, r *http.Request, rawToken string) (
 		MaxAge:   int(SessionDuration.Seconds()),
 	}
 	return cookie, identity, nil
+}
+
+// RotateAdmin 生成新的管理员令牌、替换旧哈希并清空全部 Web 会话。
+// 新令牌只在返回值中出现一次，调用方必须立即展示给用户保存。
+func (s *Service) RotateAdmin(ctx context.Context) (string, error) {
+	raw, err := GenerateToken()
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.RotateAdminToken(ctx, HashToken(raw), TokenPrefix(raw)); err != nil {
+		return "", err
+	}
+	if err := s.store.DeleteSessions(ctx); err != nil {
+		return "", err
+	}
+	return raw, nil
 }
 
 // Logout 删除当前会话并返回用于清除 Cookie 的同名空 Cookie。
@@ -406,7 +420,7 @@ func (s *Service) sessionIdentity(ctx context.Context, r *http.Request) (*Identi
 	return &Identity{
 		Name:          "管理员",
 		IsAdmin:       true,
-		Permissions:   []string{PermissionPublish, PermissionSubscribe, PermissionManage},
+		Permissions:   []string{PermissionPublish, PermissionSubscribe},
 		TopicPatterns: []string{"*"},
 	}, nil
 }
@@ -452,7 +466,7 @@ func normalizePermissions(values []string) ([]string, error) {
 	for _, value := range values {
 		value = strings.TrimSpace(value)
 		switch value {
-		case PermissionPublish, PermissionSubscribe, PermissionManage:
+		case PermissionPublish, PermissionSubscribe:
 		default:
 			return nil, fmt.Errorf("%w: 未知权限 %q", ErrInvalidInput, value)
 		}

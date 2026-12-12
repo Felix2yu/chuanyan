@@ -13,10 +13,10 @@ const settingCleanupLastRun = "cleanup_last_run"
 
 // CleanupStats 是一次清理的可观测结果。
 type CleanupStats struct {
-	At            int64 `json:"at"`
-	Projections   int64 `json:"projections"`
-	ControlEvents int64 `json:"control_events"`
-	Attachments   int64 `json:"attachments"`
+	At          int64 `json:"at"`
+	Projections int64 `json:"projections"`
+	Events      int64 `json:"events"`
+	Attachments int64 `json:"attachments"`
 }
 
 // RecordCleanup 覆盖写入最近一次清理统计。

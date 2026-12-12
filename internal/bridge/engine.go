@@ -164,7 +164,14 @@ func New(st *store.Store, cipher *secret.Cipher, publisher Publisher, logger *sl
 	for _, option := range options {
 		option(engine)
 	}
-	engine.client = &http.Client{Timeout: engine.timeout}
+	// 不跟随重定向：301/302 会把 body 丢掉并降低成一个 GET，签名与幂等键随之失效；
+	// 同时避免管理员配置的 URL 被导向内网。与动作客户端保持一致。
+	engine.client = &http.Client{
+		Timeout: engine.timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	return engine
 }
 
@@ -273,6 +280,7 @@ func (e *Engine) RetryNow(ctx context.Context, deliveryID int64) error {
 }
 
 // TestTarget 同步执行一次目标测试，返回实际投递结果。
+// webhook 会真实请求目标地址；topic 只做校验，不写入目标主题。
 func (e *Engine) TestTarget(ctx context.Context, rule store.Rule) TestResult {
 	msg := model.Message{
 		ID:       model.NewID(),
@@ -431,10 +439,27 @@ func (e *Engine) deliver(ctx context.Context, j job) deliveryResult {
 	case "webhook":
 		return e.postWebhook(ctx, j)
 	case "topic":
+		if j.test {
+			return e.probeTopic(j.rule)
+		}
 		return e.forwardTopic(ctx, j)
+	case "apprise":
+		return e.postApprise(ctx, j)
 	default:
 		return deliveryResult{summary: "未知动作类型"}
 	}
+}
+
+// probeTopic 只校验主题转发目标是否可用，不写入目标主题。
+// 测试目标若有真实副作用（落库并触发下游规则），会把一次“测试”变成真实外发。
+func (e *Engine) probeTopic(rule store.Rule) deliveryResult {
+	if !model.ValidTopicName(rule.TargetTopic) {
+		return deliveryResult{summary: "目标主题无效"}
+	}
+	if e.publisher == nil {
+		return deliveryResult{summary: "内部发布服务不可用"}
+	}
+	return deliveryResult{success: true, summary: "目标主题可用（测试模式不写入）"}
 }
 
 func (e *Engine) forwardTopic(ctx context.Context, j job) deliveryResult {
@@ -573,6 +598,65 @@ func (e *Engine) postWebhook(ctx context.Context, j job) deliveryResult {
 		timestamp := e.now().Unix()
 		request.Header.Set(TimestampHeader, strconv.FormatInt(timestamp, 10))
 		request.Header.Set(SignatureHeader, signBody(secretValue, timestamp, signedBody))
+	}
+	response, err := e.client.Do(request)
+	if err != nil {
+		return deliveryResult{summary: networkErrorSummary(err)}
+	}
+	defer response.Body.Close()
+	responseBody, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		return deliveryResult{success: true, statusCode: response.StatusCode}
+	}
+	summary := fmt.Sprintf("HTTP %d: %s", response.StatusCode, string(responseBody))
+	return deliveryResult{statusCode: response.StatusCode, summary: summarize(summary, errorSummaryLimit)}
+}
+
+type apprisePayload struct {
+	Title  string `json:"title,omitempty"`
+	Body   string `json:"body"`
+	Type   string `json:"type"`
+	Format string `json:"format,omitempty"`
+}
+
+func appriseNotifyType(priority int) string {
+	switch {
+	case priority >= 5:
+		return "failure"
+	case priority == 4:
+		return "warning"
+	default:
+		return "info"
+	}
+}
+
+// postApprise 把消息投递到 Apprise API（POST /notify 形状）。
+func (e *Engine) postApprise(ctx context.Context, j job) deliveryResult {
+	payload := apprisePayload{
+		Title: j.msg.Title,
+		Body:  j.msg.Message,
+		Type:  appriseNotifyType(j.msg.Priority),
+	}
+	if j.msg.ContentType == model.ContentTypeMarkdown {
+		payload.Format = "markdown"
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return deliveryResult{summary: "序列化 Apprise 负载失败"}
+	}
+	headers, err := e.ruleHeaders(ctx, j.rule)
+	if err != nil {
+		return deliveryResult{summary: err.Error()}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, j.rule.WebhookURL, bytes.NewReader(body))
+	if err != nil {
+		return deliveryResult{summary: "构造 Apprise 请求失败"}
+	}
+	request.Header.Set("User-Agent", "chuanyan/bridge")
+	request.Header.Set("Idempotency-Key", SessionKey(j.rule.ID, j.msg.ID))
+	request.Header.Set("Content-Type", "application/json; charset=utf-8")
+	for key, value := range headers {
+		request.Header.Set(key, value)
 	}
 	response, err := e.client.Do(request)
 	if err != nil {

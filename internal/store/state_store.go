@@ -96,6 +96,70 @@ func (s *Store) MarkTopicRead(ctx context.Context, topic string, now, retention 
 	if err != nil {
 		return nil, fmt.Errorf("查询主题失败: %w", err)
 	}
+	controls, err := markTopicReadTx(ctx, tx, topicID, topic, now, retention)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交全部已读事务失败: %w", err)
+	}
+	return controls, nil
+}
+
+// MarkAllRead 在单个事务里标记所有主题的未读消息，跨主题原子。
+func (s *Store) MarkAllRead(ctx context.Context, now, fallbackRetention int64) ([]ControlRecord, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	global, ok, err := globalRetentionTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		global = maxInt64(fallbackRetention, 0)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, name, retention_mode, retention_seconds FROM topics ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("查询主题失败: %w", err)
+	}
+	type topicInfo struct {
+		id      int64
+		name    string
+		mode    string
+		seconds int64
+	}
+	var topics []topicInfo
+	for rows.Next() {
+		var item topicInfo
+		if err := rows.Scan(&item.id, &item.name, &item.mode, &item.seconds); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("解析主题失败: %w", err)
+		}
+		topics = append(topics, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var controls []ControlRecord
+	for _, topic := range topics {
+		retention := model.ResolveRetention(topic.mode, topic.seconds, global)
+		records, err := markTopicReadTx(ctx, tx, topic.id, topic.name, now, retention)
+		if err != nil {
+			return nil, err
+		}
+		controls = append(controls, records...)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交全部已读事务失败: %w", err)
+	}
+	return controls, nil
+}
+
+func markTopicReadTx(ctx context.Context, tx *sql.Tx, topicID int64, topic string, now, retention int64) ([]ControlRecord, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT sequence_id FROM message_state
 		WHERE topic_id = ? AND read_at IS NULL AND deleted_at IS NULL
@@ -129,13 +193,37 @@ func (s *Store) MarkTopicRead(ctx context.Context, topic string, now, retention 
 		}
 		controls = append(controls, *record)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("提交全部已读事务失败: %w", err)
-	}
 	return controls, nil
 }
 
-// SetPinned 设置钉住状态；取消钉住时按当前策略重新计算该主题未钉住消息的到期时间。
+// SetArchived 设置归档状态；归档消息不出现在默认列表，也不计入未读。
+func (s *Store) SetArchived(ctx context.Context, topic, sequenceID string, archived bool, now int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	state, err := loadStateTx(ctx, tx, topic, sequenceID)
+	if err != nil {
+		return err
+	}
+	var value any
+	if archived {
+		value = now
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE message_state SET archived_at = ?, updated_at = ? WHERE topic_id = ? AND sequence_id = ?`,
+		value, now, state.topicID, sequenceID); err != nil {
+		return fmt.Errorf("更新归档状态失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交归档事务失败: %w", err)
+	}
+	return nil
+}
+
+// SetPinned 设置钉住状态；取消钉住时按当前策略重新计算该消息的到期时间。
 func (s *Store) SetPinned(ctx context.Context, topic, sequenceID string, pinned bool, now, globalRetention int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -161,7 +249,7 @@ func (s *Store) SetPinned(ctx context.Context, topic, sequenceID string, pinned 
 			return fmt.Errorf("查询主题保留策略失败: %w", err)
 		}
 		effective := model.ResolveRetention(mode, seconds, globalRetention)
-		if _, err := updateExpiryTx(ctx, tx, state.topicID, effective); err != nil {
+		if _, err := updateSequenceExpiryTx(ctx, tx, state.topicID, sequenceID, effective); err != nil {
 			return err
 		}
 	}
@@ -171,9 +259,9 @@ func (s *Store) SetPinned(ctx context.Context, topic, sequenceID string, pinned 
 	return nil
 }
 
-// DeleteMessage 软删除单条消息并写入控制事件。
-// dismiss 为 true 表示“清除”（保留附件），false 表示“删除”（同时回收附件）。
-func (s *Store) DeleteMessage(ctx context.Context, topic, sequenceID string, now, retention int64, dismiss bool) (*StateChange, error) {
+// DeleteMessage 软删除单条消息并回收附件。已经删除的消息视为成功（幂等），
+// 仅当消息从未存在时返回 ErrNotFound。
+func (s *Store) DeleteMessage(ctx context.Context, topic, sequenceID string, now, retention int64) (*StateChange, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("开启事务失败: %w", err)
@@ -181,14 +269,24 @@ func (s *Store) DeleteMessage(ctx context.Context, topic, sequenceID string, now
 	defer func() { _ = tx.Rollback() }()
 
 	state, err := loadStateTx(ctx, tx, topic, sequenceID)
+	if errors.Is(err, ErrNotFound) {
+		var exists int
+		checkErr := tx.QueryRowContext(ctx, `
+			SELECT 1 FROM message_state ms
+			JOIN topics t ON t.id = ms.topic_id
+			WHERE t.name = ? AND ms.sequence_id = ?`, topic, sequenceID).Scan(&exists)
+		if errors.Is(checkErr, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if checkErr != nil {
+			return nil, fmt.Errorf("查询消息状态失败: %w", checkErr)
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	event := model.EventDelete
-	if dismiss {
-		event = model.EventClear
-	}
-	record, err := insertControlTx(ctx, tx, state.topicID, topic, sequenceID, event, now, retention)
+	record, err := insertControlTx(ctx, tx, state.topicID, topic, sequenceID, model.EventDelete, now, retention)
 	if err != nil {
 		return nil, err
 	}
@@ -197,16 +295,12 @@ func (s *Store) DeleteMessage(ctx context.Context, topic, sequenceID string, now
 		now, now, state.topicID, sequenceID); err != nil {
 		return nil, fmt.Errorf("更新删除状态失败: %w", err)
 	}
-	var keys []string
-	if !dismiss {
-		var ids []int64
-		ids, keys, err = sequenceAttachmentKeysTx(ctx, tx, state.topicID, sequenceID)
-		if err != nil {
-			return nil, err
-		}
-		if err := markAttachmentsDeletedTx(ctx, tx, ids, now); err != nil {
-			return nil, err
-		}
+	ids, keys, err := sequenceAttachmentKeysTx(ctx, tx, state.topicID, sequenceID)
+	if err != nil {
+		return nil, err
+	}
+	if err := markAttachmentsDeletedTx(ctx, tx, ids, now); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("提交删除事务失败: %w", err)

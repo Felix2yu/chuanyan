@@ -80,52 +80,6 @@ func (s *Store) TopicRetention(ctx context.Context, topic string) (string, int64
 	return mode, seconds, nil
 }
 
-// SetTopicRetention 更新主题保留策略并重算该主题未钉住消息的到期时间，返回更新的消息行数。
-func (s *Store) SetTopicRetention(ctx context.Context, topic, mode string, seconds, now int64) (int64, error) {
-	if !model.ValidRetentionMode(mode) {
-		return 0, fmt.Errorf("保留模式 %q 无效", mode)
-	}
-	if mode == model.RetentionDuration && seconds <= 0 {
-		return 0, fmt.Errorf("自定义保留时长必须大于 0")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("开启事务失败: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	result, err := tx.ExecContext(ctx, `
-		UPDATE topics SET retention_mode = ?, retention_seconds = ?, updated_at = ? WHERE name = ?`,
-		mode, seconds, now, topic)
-	if err != nil {
-		return 0, fmt.Errorf("更新主题保留策略失败: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("读取主题更新结果失败: %w", err)
-	}
-	if affected == 0 {
-		return 0, ErrNotFound
-	}
-	var topicID int64
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM topics WHERE name = ?`, topic).Scan(&topicID); err != nil {
-		return 0, fmt.Errorf("查询主题失败: %w", err)
-	}
-	global, _, err := globalRetentionTx(ctx, tx)
-	if err != nil {
-		return 0, err
-	}
-	effective := model.ResolveRetention(mode, seconds, global)
-	updated, err := updateExpiryTx(ctx, tx, topicID, effective)
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("提交主题保留事务失败: %w", err)
-	}
-	return updated, nil
-}
-
 // EffectiveRetention 计算主题当前生效的保留秒数；主题不存在时按继承全局处理。
 func (s *Store) EffectiveRetention(ctx context.Context, topic string, fallback int64) (int64, error) {
 	global, err := s.GlobalRetention(ctx, fallback)
@@ -193,14 +147,64 @@ type queryer interface {
 // updateExpiryTx 按保留秒数重算主题内未钉住消息的事件到期时间。
 // 只有当前投影被钉住时才跳过整条逻辑消息，避免旧修订提前消失造成回放不完整。
 func updateExpiryTx(ctx context.Context, tx *sql.Tx, topicID, retention int64) (int64, error) {
-	result, err := tx.ExecContext(ctx, `
-		UPDATE messages SET expires_at = CASE WHEN ? <= 0 THEN NULL ELSE time + ? END
-		WHERE topic_id = ? AND NOT EXISTS (
-			SELECT 1 FROM message_state ms
-			WHERE ms.topic_id = messages.topic_id
-			  AND ms.sequence_id = messages.sequence_id
-			  AND ms.pinned = 1
-		)`, retention, retention, topicID)
+	// 只更新到期时间真正会变化的行，返回值才是“实际受影响”的消息数，
+	// 而不是 SQLite 的 UPDATE 触及行数。
+	var (
+		result sql.Result
+		err    error
+	)
+	if retention <= 0 {
+		result, err = tx.ExecContext(ctx, `
+			UPDATE messages SET expires_at = NULL
+			WHERE topic_id = ? AND expires_at IS NOT NULL AND NOT EXISTS (
+				SELECT 1 FROM message_state ms
+				WHERE ms.topic_id = messages.topic_id
+				  AND ms.sequence_id = messages.sequence_id
+				  AND ms.pinned = 1
+			)`, topicID)
+	} else {
+		result, err = tx.ExecContext(ctx, `
+			UPDATE messages SET expires_at = time + ?
+			WHERE topic_id = ? AND (expires_at IS NULL OR expires_at <> time + ?) AND NOT EXISTS (
+				SELECT 1 FROM message_state ms
+				WHERE ms.topic_id = messages.topic_id
+				  AND ms.sequence_id = messages.sequence_id
+				  AND ms.pinned = 1
+			)`, retention, topicID, retention)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("重算消息到期时间失败: %w", err)
+	}
+	return result.RowsAffected()
+}
+
+// updateSequenceExpiryTx 只重算一条逻辑消息（含其全部修订）的到期时间。
+// 取消钉住只影响该消息；按主题整体重算会把同主题其它按旧时限早已过期的消息一起删掉。
+func updateSequenceExpiryTx(ctx context.Context, tx *sql.Tx, topicID int64, sequenceID string, retention int64) (int64, error) {
+	var (
+		result sql.Result
+		err    error
+	)
+	if retention <= 0 {
+		result, err = tx.ExecContext(ctx, `
+			UPDATE messages SET expires_at = NULL
+			WHERE topic_id = ? AND sequence_id = ? AND expires_at IS NOT NULL AND NOT EXISTS (
+				SELECT 1 FROM message_state ms
+				WHERE ms.topic_id = messages.topic_id
+				  AND ms.sequence_id = messages.sequence_id
+				  AND ms.pinned = 1
+			)`, topicID, sequenceID)
+	} else {
+		result, err = tx.ExecContext(ctx, `
+			UPDATE messages SET expires_at = time + ?
+			WHERE topic_id = ? AND sequence_id = ?
+			  AND (expires_at IS NULL OR expires_at <> time + ?) AND NOT EXISTS (
+				SELECT 1 FROM message_state ms
+				WHERE ms.topic_id = messages.topic_id
+				  AND ms.sequence_id = messages.sequence_id
+				  AND ms.pinned = 1
+			)`, retention, topicID, sequenceID, retention)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("重算消息到期时间失败: %w", err)
 	}

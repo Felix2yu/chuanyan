@@ -3,7 +3,7 @@
 - **发布日期**：2026-12-12
 - **版本**：v1.0.0
 - **定位**：个人单用户通知与消息桥梁，支持 Apprise 的 `ntfy://` / `ntfys://` 投递地址，单二进制 + SQLite
-- **状态**：v1 全部计划任务（T1–T13）完成并通过验收
+- **状态**：v1 范围（Apprise 投递入口）已完成；原规格中的官方 ntfy 订阅/回放能力已从范围中移除，投递契约以 `chuanyan://` 为准（见 [docs/protocol.md](docs/protocol.md)）
 
 ## 概览
 
@@ -16,7 +16,7 @@ v1.0.0 是首个正式版本，包含 Apprise 投递入口、管理 API、React 
 - **Apprise 零改造迁移**：现有 `ntfy://` / `ntfys://` 配置直接指向传言即可发送文本、Markdown 与附件。
 - **完整个人消息中心**：主题、搜索、优先级、标签、未读、钉住、删除、附件预览、实时新消息与多标签页同步。
 - **默认永久保留**：全局 / 主题 / 钉住三级保留策略，启动与定时清理，附件随消息回收。
-- **单用户安全模型**：管理员令牌引导 Web 会话；应用令牌按 `publish|subscribe|manage` 和主题模式授权，可独立撤销并识别消息来源。
+- **单用户安全模型**：管理员令牌引导 Web 会话；应用令牌按 `publish|subscribe` 和主题模式授权，可独立撤销并识别消息来源。
 - **规则桥梁**：条件匹配后 Webhook 或主题转发，异步 worker、指数退避、投递记录、人工重试、深度与规则路径环路保护。
 - **交付与运维就绪**：内嵌前端单二进制、`--version`、`/healthz`、结构化日志、Dockerfile / Compose、数据卷与备份说明。
 
@@ -125,9 +125,9 @@ VERSION=v1.0.0 make build
 CHUANYAN_ADMIN_TOKEN=tk_你的管理员令牌 docker compose up -d --build
 ```
 
-- 数据卷 `chuanyan-data` 挂载到 `/data`，包含数据库、附件与 `secret.key`。
-- 镜像以非 root（UID 10001）运行，内置健康检查。
-- 网络受限时可覆盖镜像源：`CHUANYAN_GOPROXY`、`CHUANYAN_NPM_REGISTRY`，或 `docker build --build-arg GOPROXY=https://goproxy.cn,direct ...`。
+- 数据卷 `chuanyan-data` 挂载到 `/app/data`，包含数据库、附件与 `secret.key`（旧版挂载在 `/data` 的卷需手工迁移内容）。
+- 镜像为装配式：公共基镜按 `PUID`/`PGID`（默认 `1000:1000`）对数据目录 chown 后降权运行，内置健康检查。
+- 镜像不含 Node/Go 工具链：先 `make build` 产出 `bin/chuanyan`，再 `docker build -t chuanyan:local .`（`make docker` 等价）；跳过前置构建会因 `COPY bin/chuanyan` 失败。
 
 ### 数据与备份
 
@@ -139,7 +139,7 @@ secret.key                  规则敏感头加密密钥
 attachments/                本地附件文件
 ```
 
-在线备份建议先执行 `sqlite3 chuanyan.db ".backup 'backup.db'"`，再复制 `secret.key` 与 `attachments/`；恢复时替换数据库并删除旧 `-wal` / `-shm`。丢失 `secret.key` 将无法解密已保存的 Webhook 敏感头。
+在线一致性备份使用 `./bin/chuanyan backup > backup.zip`（容器内 `docker exec chuanyan /app/chuanyan backup > backup.zip`），导出包含 `chuanyan.db`（`VACUUM INTO` 快照）、`secret.key` 与 `attachments/`；恢复时替换数据库并删除旧的 `-wal` / `-shm`。丢失 `secret.key` 将无法解密已保存的 Webhook 敏感头。
 
 ### 版本确认
 

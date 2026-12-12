@@ -15,6 +15,9 @@ import (
 // ErrInvalid 表示发布参数不合法。
 var ErrInvalid = errors.New("invalid publish")
 
+// observerTimeout 限制提交后观察者的执行时间，避免规则查询异常拖住发布响应。
+const observerTimeout = 5 * time.Second
+
 // Publisher 接收已提交的消息用于实时分发。
 type Publisher interface {
 	Publish(model.Message)
@@ -98,6 +101,7 @@ type PublishInput struct {
 	Icon           string
 	Actions        []*model.Action
 	Attachment     *model.Attachment
+	AttachmentText string
 	AttachmentFile *PublishAttachment
 	ContentType    string
 	Cacheable      bool
@@ -194,26 +198,27 @@ func (s *Service) Publish(ctx context.Context, input PublishInput) (model.Messag
 		return wire, nil
 	}
 	record := store.MessageRecord{
-		ID:            id,
-		Topic:         input.Topic,
-		SequenceID:    sequenceID,
-		Event:         model.EventMessage,
-		Time:          now,
-		ExpiresAt:     expiresAt,
-		Title:         input.Title,
-		Body:          input.Message,
-		Priority:      priority,
-		Tags:          input.Tags,
-		Click:         input.Click,
-		Icon:          input.Icon,
-		Actions:       input.Actions,
-		ContentType:   contentType,
-		Attachment:    input.Attachment,
-		File:          fileRecord,
-		OriginTokenID: input.OriginTokenID,
-		BridgeDepth:   input.BridgeDepth,
-		BridgePath:    input.BridgePath,
-		RootMessageID: input.RootMessageID,
+		ID:             id,
+		Topic:          input.Topic,
+		SequenceID:     sequenceID,
+		Event:          model.EventMessage,
+		Time:           now,
+		ExpiresAt:      expiresAt,
+		Title:          input.Title,
+		Body:           input.Message,
+		Priority:       priority,
+		Tags:           input.Tags,
+		Click:          input.Click,
+		Icon:           input.Icon,
+		Actions:        input.Actions,
+		ContentType:    contentType,
+		Attachment:     input.Attachment,
+		AttachmentText: input.AttachmentText,
+		File:           fileRecord,
+		OriginTokenID:  input.OriginTokenID,
+		BridgeDepth:    input.BridgeDepth,
+		BridgePath:     input.BridgePath,
+		RootMessageID:  input.RootMessageID,
 	}
 	if err := s.store.PublishMessage(ctx, record); err != nil {
 		return model.Message{}, err
@@ -231,11 +236,16 @@ func (s *Service) broadcast(msg model.Message) {
 	}
 }
 
-// notify 在消息提交后通知观察者；观察者自行保证不阻塞发布路径。
+// notify 在消息提交后通知观察者。
+// 观察者做的是规则匹配与投递记录入队，属于提交后的本地工作：客户端断开
+// （Apprise 超时、反向代理关闭连接）不应连带取消它，否则转发会被静默丢失。
 func (s *Service) notify(ctx context.Context, input PublishInput, msg model.Message) {
-	if s.observer != nil {
-		s.observer.Published(ctx, input, msg)
+	if s.observer == nil {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), observerTimeout)
+	defer cancel()
+	s.observer.Published(ctx, input, msg)
 }
 
 // effectiveRetention 按主题策略与全局设置计算生效的保留秒数。

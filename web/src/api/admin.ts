@@ -43,6 +43,20 @@ export function updateTopic(name: string, patch: TopicPatch): Promise<TopicSumma
   });
 }
 
+export function createTopic(input: {
+  name: string;
+  display_name?: string;
+  description?: string;
+}): Promise<{ name: string }> {
+  return apiRequest<{ name: string }>("/topics", { method: "POST", json: input });
+}
+
+export function deleteTopic(name: string): Promise<{ deleted: boolean; messages: number }> {
+  return apiRequest<{ deleted: boolean; messages: number }>(`/topics/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  });
+}
+
 export function clearTopic(name: string): Promise<{ cleared: number }> {
   return apiRequest(`/topics/${encodeURIComponent(name)}/clear`, { method: "POST" });
 }
@@ -132,4 +146,9 @@ export function updateSettings(retentionSeconds: number): Promise<SettingsUpdate
 
 export function getMaintenance(): Promise<MaintenanceInfo> {
   return apiRequest<MaintenanceInfo>("/maintenance");
+}
+
+/** 轮换管理员令牌：旧令牌与全部 Web 会话立即失效，返回值只出现一次。 */
+export function rotateAdminToken(): Promise<{ token: string }> {
+  return apiRequest<{ token: string }>("/auth/rotate-admin", { method: "POST" });
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/Felix2yu/chuanyan/internal/auth"
 	"github.com/Felix2yu/chuanyan/internal/bridge"
 	"github.com/Felix2yu/chuanyan/internal/buildinfo"
+	"github.com/Felix2yu/chuanyan/internal/message"
 	"github.com/Felix2yu/chuanyan/internal/model"
 	"github.com/Felix2yu/chuanyan/internal/store"
 )
@@ -79,6 +81,7 @@ type messageView struct {
 	Read        bool              `json:"read"`
 	ReadAt      *int64            `json:"read_at,omitempty"`
 	Pinned      bool              `json:"pinned"`
+	Archived    bool              `json:"archived"`
 	Origin      *originView       `json:"origin,omitempty"`
 	Cursor      int64             `json:"cursor"`
 }
@@ -178,6 +181,7 @@ func toMessageView(item store.MessageListItem) messageView {
 		Read:        item.ReadAt != nil,
 		ReadAt:      item.ReadAt,
 		Pinned:      item.Pinned,
+		Archived:    item.Archived,
 		Cursor:      item.Seq,
 	}
 	if item.Message.Expires > 0 {
@@ -385,10 +389,10 @@ func parseMessageFilter(r *http.Request) (store.MessageFilter, error) {
 	}
 	switch raw := strings.TrimSpace(query.Get("status")); raw {
 	case "":
-	case "unread", "read":
+	case "unread", "read", "archived":
 		filter.Status = raw
 	default:
-		return filter, errors.New("状态只能是 unread 或 read")
+		return filter, errors.New("状态只能是 unread、read 或 archived")
 	}
 	if raw := strings.TrimSpace(query.Get("pinned")); raw != "" {
 		value, err := strconv.ParseBool(raw)
@@ -431,6 +435,212 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, _ *a
 		items = append(items, toMessageView(item))
 	}
 	writeData(w, http.StatusOK, map[string]any{"items": items, "next_cursor": page.NextCursor})
+}
+
+// handleSetMessageArchived 归档或取消归档单条消息。
+func (s *Server) handleSetMessageArchived(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+	var request struct {
+		Archived *bool `json:"archived"`
+	}
+	if err := decodeJSON(w, r, &request); err != nil || request.Archived == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "请求体必须包含 archived 布尔值")
+		return
+	}
+	id := r.PathValue("id")
+	topic, sequenceID, ok := s.messageTarget(w, r, id)
+	if !ok {
+		return
+	}
+	if err := s.message.SetArchived(r.Context(), topic, sequenceID, *request.Archived); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "消息不存在")
+			return
+		}
+		s.logger.Error("更新归档状态失败", "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "更新归档状态失败")
+		return
+	}
+	writeData(w, http.StatusOK, map[string]any{"id": id, "archived": *request.Archived})
+}
+
+// handleBatchMessages 对一组消息执行同一动作；逐条应用并汇总结果。
+func (s *Server) handleBatchMessages(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+	var request struct {
+		IDs    []string `json:"ids"`
+		Action string   `json:"action"`
+	}
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "请求体格式无效")
+		return
+	}
+	if len(request.IDs) == 0 || len(request.IDs) > 200 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "ids 数量需在 1-200 之间")
+		return
+	}
+	switch request.Action {
+	case "read", "unread", "pin", "unpin", "archive", "unarchive", "delete":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_request", "不支持的动作")
+		return
+	}
+
+	updated, failed := 0, 0
+	seen := make(map[string]bool, len(request.IDs))
+	for _, id := range request.IDs {
+		if !model.ValidMessageID(id) || seen[id] {
+			failed++
+			continue
+		}
+		seen[id] = true
+		topic, sequenceID, err := s.store.MessageTarget(r.Context(), id)
+		if err != nil {
+			failed++
+			continue
+		}
+		var opErr error
+		switch request.Action {
+		case "read":
+			_, opErr = s.message.SetRead(r.Context(), topic, sequenceID, true)
+		case "unread":
+			_, opErr = s.message.SetRead(r.Context(), topic, sequenceID, false)
+		case "pin":
+			opErr = s.message.SetPinned(r.Context(), topic, sequenceID, true)
+		case "unpin":
+			opErr = s.message.SetPinned(r.Context(), topic, sequenceID, false)
+		case "archive":
+			opErr = s.message.SetArchived(r.Context(), topic, sequenceID, true)
+		case "unarchive":
+			opErr = s.message.SetArchived(r.Context(), topic, sequenceID, false)
+		case "delete":
+			_, opErr = s.message.DeleteMessage(r.Context(), topic, sequenceID)
+		}
+		if opErr != nil {
+			failed++
+			continue
+		}
+		updated++
+	}
+	writeData(w, http.StatusOK, map[string]any{"updated": updated, "failed": failed})
+}
+
+// handleExportMessages 按当前筛选导出 CSV 或 JSON。
+func (s *Server) handleExportMessages(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+	filter, err := parseMessageFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "csv"
+	}
+	items, err := s.store.ExportMessages(r.Context(), filter, 100000)
+	if err != nil {
+		s.logger.Error("导出消息失败", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "导出消息失败")
+		return
+	}
+	filename := "chuanyan-messages-" + time.Now().Format("20060102-150405")
+	switch format {
+	case "json":
+		views := make([]messageView, 0, len(items))
+		for _, item := range items {
+			views = append(views, toMessageView(item))
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`.json"`)
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(views)
+	case "csv":
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`.csv"`)
+		w.Header().Set("Cache-Control", "no-store")
+		writer := csv.NewWriter(w)
+		_ = writer.Write([]string{"id", "topic", "time", "title", "message", "priority", "tags", "read", "pinned", "archived", "attachment_name", "attachment_url", "origin"})
+		for _, item := range items {
+			var attachmentName, attachmentURL string
+			if item.Message.Attachment != nil {
+				attachmentName = item.Message.Attachment.Name
+				attachmentURL = item.Message.Attachment.URL
+			}
+			_ = writer.Write([]string{
+				item.Message.ID, item.Message.Topic, strconv.FormatInt(item.Message.Time, 10),
+				csvSafe(item.Message.Title), csvSafe(item.Message.Message),
+				strconv.Itoa(item.Message.Priority), strings.Join(item.Message.Tags, ","),
+				strconv.FormatBool(item.ReadAt != nil), strconv.FormatBool(item.Pinned), strconv.FormatBool(item.Archived),
+				csvSafe(attachmentName), attachmentURL, item.OriginName,
+			})
+		}
+		writer.Flush()
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_request", "format 只能是 csv 或 json")
+	}
+}
+
+// csvSafe 防止表格公式注入：以 = + - @ 开头的单元格加前缀单引号。
+func csvSafe(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	}
+	return value
+}
+
+func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+	var request struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"display_name"`
+		Description string `json:"description"`
+	}
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "请求体格式无效")
+		return
+	}
+	request.Name = strings.TrimSpace(request.Name)
+	if !model.ValidTopicName(request.Name) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "主题名无效")
+		return
+	}
+	if utf8.RuneCountInString(request.DisplayName) > 120 || utf8.RuneCountInString(request.Description) > 2000 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "显示名称或说明过长")
+		return
+	}
+	if err := s.message.CreateTopic(r.Context(), request.Name, request.DisplayName, request.Description); err != nil {
+		if errors.Is(err, store.ErrExists) {
+			writeError(w, http.StatusConflict, "conflict", "主题已存在")
+			return
+		}
+		if errors.Is(err, message.ErrInvalid) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "主题名无效")
+			return
+		}
+		s.logger.Error("创建主题失败", "name", request.Name, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "创建主题失败")
+		return
+	}
+	writeData(w, http.StatusCreated, map[string]any{"name": request.Name})
+}
+
+func (s *Server) handleDeleteTopicAdmin(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+	name := r.PathValue("name")
+	if !model.ValidTopicName(name) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "主题名无效")
+		return
+	}
+	count, err := s.message.DeleteTopic(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "主题不存在")
+			return
+		}
+		s.logger.Error("删除主题失败", "name", name, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "删除主题失败")
+		return
+	}
+	writeData(w, http.StatusOK, map[string]any{"deleted": true, "messages": count})
 }
 
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
@@ -572,24 +782,11 @@ func (s *Server) handleReadAll(w http.ResponseWriter, r *http.Request, _ *auth.I
 		writeData(w, http.StatusOK, map[string]any{"marked": marked})
 		return
 	}
-	names, err := s.store.TopicNames(r.Context())
+	marked, err := s.message.MarkAllRead(r.Context())
 	if err != nil {
-		s.logger.Error("查询主题列表失败", "err", err)
+		s.logger.Error("全部已读失败", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "全部已读失败")
 		return
-	}
-	marked := 0
-	for _, name := range names {
-		count, err := s.message.MarkTopicRead(r.Context(), name)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			s.logger.Error("全部已读失败", "topic", name, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "全部已读失败")
-			return
-		}
-		marked += count
 	}
 	writeData(w, http.StatusOK, map[string]any{"marked": marked})
 }
@@ -716,6 +913,13 @@ func parseRuleRequest(request ruleRequest) (store.RuleInput, error) {
 			return input, errors.New("Webhook 方法只支持 GET/POST/PUT/PATCH/DELETE")
 		}
 		input.TargetTopic = ""
+	case "apprise":
+		// 复用 webhook_url 字段保存 Apprise API 地址。
+		if !model.ValidHTTPURL(input.WebhookURL) {
+			return input, errors.New("Apprise 地址必须是绝对 http(s) URL")
+		}
+		input.TargetTopic = ""
+		input.Method = http.MethodPost
 	case "topic":
 		if !model.ValidTopicName(input.TargetTopic) {
 			return input, errors.New("目标主题无效")
@@ -723,7 +927,7 @@ func parseRuleRequest(request ruleRequest) (store.RuleInput, error) {
 		input.WebhookURL = ""
 		input.Method = ""
 	default:
-		return input, errors.New("动作类型只能是 webhook 或 topic")
+		return input, errors.New("动作类型只能是 webhook、apprise 或 topic")
 	}
 	return input, nil
 }
@@ -782,7 +986,7 @@ func (s *Server) ruleInput(request ruleRequest) (store.RuleInput, error) {
 	if err != nil {
 		return input, err
 	}
-	if input.ActionType != "webhook" {
+	if input.ActionType == "topic" {
 		if request.Headers != nil && len(*request.Headers) > 0 {
 			return input, errors.New("主题转发不支持自定义请求头")
 		}
@@ -794,7 +998,14 @@ func (s *Server) ruleInput(request ruleRequest) (store.RuleInput, error) {
 		input.SigningSecretEnc = &empty
 		return input, nil
 	}
-	if request.SigningSecret != nil && *request.SigningSecret != "" {
+	if input.ActionType == "apprise" && request.SigningSecret != nil && *request.SigningSecret != "" {
+		return input, errors.New("Apprise 动作不支持签名密钥")
+	}
+	if input.ActionType == "apprise" {
+		// Apprise 动作允许自定义请求头（用于目标端认证），但不支持签名密钥。
+		empty := ""
+		input.SigningSecretEnc = &empty
+	} else if request.SigningSecret != nil && *request.SigningSecret != "" {
 		if err := validateSigningSecret(*request.SigningSecret); err != nil {
 			return input, err
 		}
@@ -848,17 +1059,22 @@ func (s *Server) ruleView(ctx context.Context, rule store.Rule) ruleView {
 		s.logger.Error("读取规则请求头失败", "rule_id", rule.ID, "err", err)
 		return view
 	}
-	if encoded == "" {
+	return s.maskRuleHeaders(view, rule.ID, encoded)
+}
+
+// maskRuleHeaders 解密请求头后只回显键名与掩码。
+func (s *Server) maskRuleHeaders(view ruleView, ruleID int64, encoded string) ruleView {
+	if encoded == "" || s.cipher == nil {
 		return view
 	}
 	plaintext, err := s.cipher.Decrypt(encoded)
 	if err != nil {
-		s.logger.Error("解密规则请求头失败", "rule_id", rule.ID, "err", err)
+		s.logger.Error("解密规则请求头失败", "rule_id", ruleID, "err", err)
 		return view
 	}
 	var headers map[string]string
 	if err := json.Unmarshal([]byte(plaintext), &headers); err != nil {
-		s.logger.Error("解析规则请求头失败", "rule_id", rule.ID, "err", err)
+		s.logger.Error("解析规则请求头失败", "rule_id", ruleID, "err", err)
 		return view
 	}
 	mask := make(map[string]string, len(headers))
@@ -876,9 +1092,28 @@ func (s *Server) handleListRules(w http.ResponseWriter, r *http.Request, _ *auth
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询规则列表失败")
 		return
 	}
+	ids := make([]int64, 0, len(rules))
+	for _, rule := range rules {
+		if rule.HasHeaders && s.cipher != nil {
+			ids = append(ids, rule.ID)
+		}
+	}
+	encrypted := map[int64]string{}
+	if len(ids) > 0 {
+		var err error
+		encrypted, err = s.store.RuleHeadersEncMany(r.Context(), ids)
+		if err != nil {
+			s.logger.Error("批量读取规则请求头失败", "err", err)
+			encrypted = map[int64]string{}
+		}
+	}
 	views := make([]ruleView, 0, len(rules))
 	for _, rule := range rules {
-		views = append(views, s.ruleView(r.Context(), rule))
+		view := toRuleView(rule)
+		if encoded, ok := encrypted[rule.ID]; ok {
+			view = s.maskRuleHeaders(view, rule.ID, encoded)
+		}
+		views = append(views, view)
 	}
 	writeData(w, http.StatusOK, map[string]any{"rules": views})
 }

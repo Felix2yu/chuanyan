@@ -24,7 +24,7 @@ const navItems = [
 ];
 
 const mobileNav = navItems.filter((item) =>
-  ["/inbox", "/topics", "/rules", "/deliveries", "/settings"].includes(item.to),
+  ["/inbox", "/topics", "/rules", "/deliveries", "/tokens", "/settings"].includes(item.to),
 );
 
 const pageMeta = [

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { getMaintenance, getSettings, updateSettings } from "../api/admin";
+import { getMaintenance, getSettings, rotateAdminToken, updateSettings } from "../api/admin";
 import type { MaintenanceInfo, RuntimeSettings } from "../api/types";
 import { useAuth } from "../auth/AuthProvider";
 import {
@@ -16,9 +16,11 @@ import {
   WifiIcon,
   WifiOffIcon,
 } from "../components/Icons";
+import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { PageHeader } from "../components/PageHeader";
 import { AppearancePanel } from "../components/ThemeControls";
 import { ToastViewport, useToast } from "../components/Toast";
+import { isArrivalNotifyEnabled, setArrivalNotifyEnabled } from "../hooks/useArrivalNotify";
 import { useEventStream } from "../hooks/useEventStream";
 import { useWorkspace, type HealthStatus } from "../hooks/useWorkspace";
 import { formatAbsolute, formatBytes, formatDuration, formatNumber, formatRelative } from "../lib/format";
@@ -57,6 +59,11 @@ export function SettingsPage() {
   const [retentionUnit, setRetentionUnit] = useState<DurationUnit>("day");
   const [retentionTouched, setRetentionTouched] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmRetention, setConfirmRetention] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [rotatedToken, setRotatedToken] = useState<string | null>(null);
+  const [arrivalNotify, setArrivalNotify] = useState(() => isArrivalNotifyEnabled());
 
   const data = overview.data;
   const healthInfo = healthCopy[health];
@@ -223,10 +230,41 @@ export function SettingsPage() {
               </div>
             </div>
           ) : null}
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={arrivalNotify}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                if (enabled && typeof Notification !== "undefined" && Notification.permission === "default") {
+                  void Notification.requestPermission().then((permission) => {
+                    if (permission !== "granted") {
+                      push("浏览器未授予通知权限，页面隐藏时不会提醒", "danger");
+                      return;
+                    }
+                    setArrivalNotifyEnabled(true);
+                    setArrivalNotify(true);
+                  });
+                  return;
+                }
+                if (enabled && Notification?.permission !== "granted") {
+                  push("浏览器未授予通知权限，页面隐藏时不会提醒", "danger");
+                  return;
+                }
+                setArrivalNotifyEnabled(enabled);
+                setArrivalNotify(enabled);
+              }}
+            />
+            新消息到达时发送系统通知（仅页面不在前台时）
+          </label>
           <div className="account-actions">
             <Link to="/tokens" className="btn btn-secondary">
               管理令牌
             </Link>
+            <button type="button" className="btn btn-secondary" onClick={() => setConfirmRotate(true)} disabled={rotating}>
+              <KeyIcon size={16} />
+              轮换管理员令牌
+            </button>
             <button type="button" className="btn btn-danger-ghost" onClick={() => void logout()}>
               <LogOutIcon size={16} />
               退出登录
@@ -362,7 +400,7 @@ export function SettingsPage() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => void handleSaveRetention()}
+                onClick={() => setConfirmRetention(true)}
                 disabled={saving || !settings || !retentionTouched}
               >
                 <CheckIcon size={16} />
@@ -429,8 +467,8 @@ export function SettingsPage() {
                       <small>消息投影</small>
                     </span>
                     <span>
-                      <strong>{formatNumber(maintenance.last_cleanup.control_events)}</strong>
-                      <small>控制事件</small>
+                      <strong>{formatNumber(maintenance.last_cleanup.events)}</strong>
+                      <small>到期事件</small>
                     </span>
                     <span>
                       <strong>{formatNumber(maintenance.last_cleanup.attachments)}</strong>
@@ -529,6 +567,75 @@ export function SettingsPage() {
           </Link>
         </section>
       </div>
+
+      <ConfirmDialog
+        open={confirmRetention}
+        title="更新全局保留策略？"
+        description="会立即重新计算所有未钉住消息的到期时间；早于保留窗口的消息会在下一次清理时删除。钉住消息不受影响。"
+        confirmLabel="更新保留策略"
+        busy={saving}
+        onCancel={() => setConfirmRetention(false)}
+        onConfirm={() => {
+          setConfirmRetention(false);
+          void handleSaveRetention();
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmRotate}
+        title="轮换管理员令牌？"
+        description="旧令牌与当前所有登录会话会立即失效。新令牌只显示一次，随后需要用新令牌重新登录。"
+        confirmLabel="轮换并查看新令牌"
+        danger
+        busy={rotating}
+        onCancel={() => setConfirmRotate(false)}
+        onConfirm={() => {
+          setConfirmRotate(false);
+          setRotating(true);
+          void rotateAdminToken()
+            .then((result) => setRotatedToken(result.token))
+            .catch((err) => push(err instanceof Error ? err.message : "轮换管理员令牌失败", "danger"))
+            .finally(() => setRotating(false));
+        }}
+      />
+
+      <Dialog
+        open={Boolean(rotatedToken)}
+        eyebrow="NEW ADMIN TOKEN"
+        title="保存新的管理员令牌"
+        description="旧令牌与全部会话已失效。保存后请用新令牌重新登录。"
+        onClose={() => undefined}
+      >
+        <div className="secret-body">
+          <div className="secret-value">
+            <code className="mono">{rotatedToken}</code>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                if (!rotatedToken) return;
+                void navigator.clipboard.writeText(rotatedToken).then(
+                  () => push("已复制", "success"),
+                  () => push("复制失败，请手动选择", "danger"),
+                );
+              }}
+            >
+              复制令牌
+            </button>
+          </div>
+          <p className="form-notice">只显示这一次。关闭后需要凭它重新登录。</p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setRotatedToken(null);
+              void logout();
+            }}
+          >
+            我已保存，重新登录
+          </button>
+        </div>
+      </Dialog>
 
       <ToastViewport toast={toast} />
     </div>

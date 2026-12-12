@@ -9,7 +9,7 @@ import type {
 export interface MessageQuery {
   topic?: string;
   q?: string;
-  status?: "unread" | "read" | "";
+  status?: "unread" | "read" | "archived" | "";
   priority?: number | null;
   tag?: string;
   pinned?: boolean | null;
@@ -35,6 +35,29 @@ function buildQuery(query: MessageQuery): string {
 
 export function listMessages(query: MessageQuery = {}): Promise<MessagePage> {
   return apiRequest<MessagePage>(`/messages${buildQuery(query)}`);
+}
+
+export type BatchAction = "read" | "unread" | "pin" | "unpin" | "archive" | "unarchive" | "delete";
+
+export function archiveMessage(id: string, archived: boolean): Promise<{ id: string; archived: boolean }> {
+  return apiRequest<{ id: string; archived: boolean }>(`/messages/${encodeURIComponent(id)}/archive`, {
+    method: "PUT",
+    json: { archived },
+  });
+}
+
+export function batchMessages(ids: string[], action: BatchAction): Promise<{ updated: number; failed: number }> {
+  return apiRequest<{ updated: number; failed: number }>("/messages/batch", {
+    method: "POST",
+    json: { ids, action },
+  });
+}
+
+/** 导出地址：浏览器直接下载，认证沿用同源 Cookie。 */
+export function exportMessagesUrl(query: MessageQuery, format: "csv" | "json"): string {
+  const params = new URLSearchParams(buildQuery(query).replace(/^\?/, ""));
+  params.set("format", format);
+  return `/api/v1/messages/export?${params.toString()}`;
 }
 
 export function getMessage(id: string): Promise<MessageDetail> {

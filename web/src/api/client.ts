@@ -43,6 +43,9 @@ export async function apiRequest<T>(path: string, options: ApiOptions = {}): Pro
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(json);
   }
+  // 请求最多等 30 秒：没有超时的 fetch 会无限挂起，页面只能靠手动刷新。
+  const timeout = AbortSignal.timeout(30_000);
+  const signal = rest.signal ? AbortSignal.any([rest.signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, {
@@ -50,8 +53,12 @@ export async function apiRequest<T>(path: string, options: ApiOptions = {}): Pro
       body,
       headers,
       credentials: "same-origin",
+      signal,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new ApiError("请求超时，请稍后重试", 0, "timeout");
+    }
     throw new ApiError("无法连接传言服务，请检查服务是否在运行", 0, "network_error");
   }
 

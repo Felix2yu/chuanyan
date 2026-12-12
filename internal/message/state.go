@@ -21,6 +21,14 @@ func (s *Service) SetRead(ctx context.Context, topic, sequenceID string, read bo
 		return nil, err
 	}
 	if record == nil {
+		// 标记未读不写控制事件；补一条变更通知，其它标签页才能同步。
+		s.broadcast(model.Message{
+			ID:         model.NewID(),
+			Event:      model.EventClear,
+			Topic:      topic,
+			SequenceID: sequenceID,
+			Time:       s.now().Unix(),
+		})
 		return nil, nil
 	}
 	wire := record.Message().ForJSON()
@@ -41,8 +49,26 @@ func (s *Service) MarkTopicRead(ctx context.Context, topic string) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	for _, record := range records {
-		s.broadcast(record.Message().ForJSON())
+	if len(records) > 0 {
+		s.broadcast(model.Message{
+			ID:    model.NewID(),
+			Event: model.EventClear,
+			Topic: topic,
+			Time:  s.now().Unix(),
+		})
+	}
+	return len(records), nil
+}
+
+// MarkAllRead 把所有主题的未读消息标记为已读，跨主题单事务。
+func (s *Service) MarkAllRead(ctx context.Context) (int, error) {
+	records, err := s.store.MarkAllRead(ctx, s.now().Unix(), s.retentionSeconds)
+	if err != nil {
+		return 0, err
+	}
+	if len(records) > 0 {
+		// 主题各不相同，发一条全局变更通知即可让页面重新拉取。
+		s.broadcast(model.Message{ID: model.NewID(), Event: model.EventClear, Time: s.now().Unix()})
 	}
 	return len(records), nil
 }
@@ -56,17 +82,41 @@ func (s *Service) SetPinned(ctx context.Context, topic, sequenceID string, pinne
 	if err != nil {
 		return fmt.Errorf("读取全局保留设置失败: %w", err)
 	}
-	return s.store.SetPinned(ctx, topic, sequenceID, pinned, s.now().Unix(), global)
+	if err := s.store.SetPinned(ctx, topic, sequenceID, pinned, s.now().Unix(), global); err != nil {
+		return err
+	}
+	s.broadcast(model.Message{
+		ID:         model.NewID(),
+		Event:      model.EventClear,
+		Topic:      topic,
+		SequenceID: sequenceID,
+		Time:       s.now().Unix(),
+	})
+	return nil
+}
+
+// SetArchived 设置归档状态；归档消息不出现在默认列表，也不计入未读。
+func (s *Service) SetArchived(ctx context.Context, topic, sequenceID string, archived bool) error {
+	if err := validateStateTarget(topic, sequenceID); err != nil {
+		return err
+	}
+	if err := s.store.SetArchived(ctx, topic, sequenceID, archived, s.now().Unix()); err != nil {
+		return err
+	}
+	s.broadcast(model.Message{
+		ID:         model.NewID(),
+		Event:      model.EventClear,
+		Topic:      topic,
+		SequenceID: sequenceID,
+		Time:       s.now().Unix(),
+	})
+	return nil
 }
 
 // DeleteMessage 删除单条消息，回收附件并返回 message_delete 控制事件。
+// 对已删除的消息重复调用是幂等的，返回 nil, nil。
 func (s *Service) DeleteMessage(ctx context.Context, topic, sequenceID string) (*model.Message, error) {
-	return s.removeMessage(ctx, topic, sequenceID, false)
-}
-
-// DismissMessage 清除单条消息（保留附件），返回 message_clear 控制事件。
-func (s *Service) DismissMessage(ctx context.Context, topic, sequenceID string) (*model.Message, error) {
-	return s.removeMessage(ctx, topic, sequenceID, true)
+	return s.removeMessage(ctx, topic, sequenceID)
 }
 
 // ClearTopic 清空主题内全部当前消息，返回受影响条数。
@@ -83,13 +133,18 @@ func (s *Service) ClearTopic(ctx context.Context, topic string) (int, error) {
 		return 0, err
 	}
 	s.removeFiles(keys)
-	for _, record := range records {
-		s.broadcast(record.Message().ForJSON())
+	if len(records) > 0 {
+		s.broadcast(model.Message{
+			ID:    model.NewID(),
+			Event: model.EventClear,
+			Topic: topic,
+			Time:  s.now().Unix(),
+		})
 	}
 	return len(records), nil
 }
 
-func (s *Service) removeMessage(ctx context.Context, topic, sequenceID string, dismiss bool) (*model.Message, error) {
+func (s *Service) removeMessage(ctx context.Context, topic, sequenceID string) (*model.Message, error) {
 	if err := validateStateTarget(topic, sequenceID); err != nil {
 		return nil, err
 	}
@@ -97,9 +152,12 @@ func (s *Service) removeMessage(ctx context.Context, topic, sequenceID string, d
 	if err != nil {
 		return nil, err
 	}
-	change, err := s.store.DeleteMessage(ctx, topic, sequenceID, s.now().Unix(), retention, dismiss)
+	change, err := s.store.DeleteMessage(ctx, topic, sequenceID, s.now().Unix(), retention)
 	if err != nil {
 		return nil, err
+	}
+	if change == nil {
+		return nil, nil
 	}
 	s.removeFiles(change.StorageKeys)
 	wire := change.Control.Message().ForJSON()

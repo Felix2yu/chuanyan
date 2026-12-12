@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -17,6 +18,9 @@ import (
 
 	_ "modernc.org/sqlite"
 )
+
+// ErrExists 表示要创建的资源已存在。
+var ErrExists = errors.New("already exists")
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
@@ -160,10 +164,13 @@ func parseVersion(name string) (int64, error) {
 func dsn(path string) string {
 	u := url.URL{Scheme: "file", Path: path}
 	query := u.Query()
-	query.Add("_pragma", "busy_timeout(5000)")
+	query.Add("_pragma", "busy_timeout(15000)")
 	query.Add("_pragma", "journal_mode(WAL)")
 	query.Add("_pragma", "foreign_keys(1)")
 	query.Add("_pragma", "synchronous(NORMAL)")
+	// 写事务一律 IMMEDIATE：先读后写的事务在并发下升级快照会失败，
+	// busy_timeout 无法覆盖这种升级（SQLITE_BUSY_SNAPSHOT）。
+	query.Add("_txlock", "immediate")
 	u.RawQuery = query.Encode()
 	return u.String()
 }

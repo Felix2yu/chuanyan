@@ -2,6 +2,7 @@
 package attachment
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Felix2yu/chuanyan/internal/model"
 )
@@ -37,6 +39,8 @@ var (
 const (
 	defaultName  = "attachment"
 	maxNameBytes = 255
+	// tempUploadPrefix 与 Save 的 os.CreateTemp 模板一致。
+	tempUploadPrefix = ".upload-"
 )
 
 // Stored 是一次成功落盘的附件元数据。
@@ -78,7 +82,7 @@ func (s *Store) Save(messageID, filename string, body io.Reader, limit int64) (*
 	if !storageKeyPattern.MatchString(key) {
 		return nil, fmt.Errorf("%w: 存储键", ErrInvalidKey)
 	}
-	temp, err := os.CreateTemp(s.dir, ".upload-*")
+	temp, err := os.CreateTemp(s.dir, tempUploadPrefix+"*")
 	if err != nil {
 		return nil, fmt.Errorf("创建附件临时文件失败: %w", err)
 	}
@@ -144,6 +148,63 @@ func (s *Store) Delete(key string) error {
 		return fmt.Errorf("删除附件失败: %w", err)
 	}
 	return nil
+}
+
+// ReadText 读取文本附件正文用于全文检索；非 UTF-8、含 NUL 或超过 limit 时返回 false。
+func (s *Store) ReadText(key string, limit int64) (string, bool, error) {
+	if limit <= 0 {
+		return "", false, nil
+	}
+	file, err := s.Open(key)
+	if err != nil {
+		return "", false, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return "", false, fmt.Errorf("读取附件失败: %w", err)
+	}
+	if int64(len(raw)) > limit || bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		return "", false, nil
+	}
+	return strings.TrimSpace(string(raw)), true, nil
+}
+
+// RemoveOrphans 删除附件目录里没有数据库记录的存储文件，以及早于 olderThan
+// 的临时上传文件。目录中不符合存储键规则的文件一律不动。
+func (s *Store) RemoveOrphans(known map[string]struct{}, olderThan time.Time) (int, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("读取附件目录失败: %w", err)
+	}
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		switch {
+		case strings.HasPrefix(name, tempUploadPrefix):
+			info, err := entry.Info()
+			if err != nil || !info.ModTime().Before(olderThan) {
+				continue
+			}
+		case storageKeyPattern.MatchString(name):
+			if _, ok := known[name]; ok {
+				continue
+			}
+		default:
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, fmt.Errorf("删除孤儿附件失败: %w", err)
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // normalizeName 取安全的文件基名与扩展名，扩展名只保留字母数字，避免路径穿越。

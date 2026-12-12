@@ -31,6 +31,30 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	// 恢复必须在装载应用前完成：先停止服务，再把备份写回数据目录。
+	if len(os.Args) > 1 && os.Args[1] == "restore" {
+		force := false
+		for _, arg := range os.Args[2:] {
+			switch arg {
+			case "--force":
+				force = true
+			default:
+				logger.Error("未知参数", "arg", arg)
+				os.Exit(2)
+			}
+		}
+		cfg, err := config.Load()
+		if err != nil {
+			logger.Error("加载配置失败", "err", err)
+			os.Exit(1)
+		}
+		if err := backup.Restore(cfg.DataDir, os.Stdin, force, os.Stderr); err != nil {
+			logger.Error("恢复失败", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// 备份必须在装载应用前完成：导出进程不跑迁移、不建目录、不覆盖已有数据。
 	if len(os.Args) > 1 && os.Args[1] == "backup" {
 		cfg, err := config.Load()

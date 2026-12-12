@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { clearTopic, listTopics, markAllRead } from "../api/messages";
+import {
+  batchMessages,
+  clearTopic,
+  exportMessagesUrl,
+  listTopics,
+  markAllRead,
+  type BatchAction,
+} from "../api/messages";
 import type { MessageItem, TopicSummary } from "../api/types";
 import { ConfirmDialog } from "../components/Dialog";
 import { InlineError } from "../components/Feedback";
@@ -19,6 +26,7 @@ import { MessageDetail } from "../components/MessageDetail";
 import { MessageRow } from "../components/MessageRow";
 import { TestMessageDialog } from "../components/TestMessageDialog";
 import { ToastViewport, useToast } from "../components/Toast";
+import { useArrivalNotify } from "../hooks/useArrivalNotify";
 import { notifyWorkspace, useEventStream, useTabSync } from "../hooks/useEventStream";
 import { useInbox, type InboxFilters } from "../hooks/useInbox";
 import { useWorkspace } from "../hooks/useWorkspace";
@@ -28,6 +36,7 @@ const statusOptions: Array<{ value: InboxFilters["status"]; label: string }> = [
   { value: "", label: "全部" },
   { value: "unread", label: "未读" },
   { value: "read", label: "已读" },
+  { value: "archived", label: "已归档" },
 ];
 
 const streamLabels = {
@@ -61,7 +70,8 @@ export function InboxPage() {
     return {
       topic: params.get("topic") ?? "",
       q: params.get("q") ?? "",
-      status: status === "unread" || status === "read" ? status : "",
+      status:
+        status === "unread" || status === "read" || status === "archived" ? status : "",
       priority:
         Number.isInteger(priority) && priority >= 1 && priority <= 5 ? priority : null,
       tag: params.get("tag") ?? "",
@@ -70,6 +80,9 @@ export function InboxPage() {
   }, [params]);
 
   const selectedId = params.get("id") ?? "";
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
 
   const applyParams = useCallback(
     (updates: Record<string, string | null>) => {
@@ -86,6 +99,9 @@ export function InboxPage() {
         },
         { replace: true },
       );
+      // 筛选变化后保留旧选择会操作到已不可见的消息，直接清空。
+      setSelected(new Set());
+      setSelectMode(false);
     },
     [setParams],
   );
@@ -121,6 +137,8 @@ export function InboxPage() {
     void loadTopics();
   }, [loadTopics]);
 
+  const eventTimer = useRef<number | null>(null);
+  const pendingNewMessage = useRef(false);
   const syncRef = useRef<() => void>(() => {});
   const broadcast = useTabSync(() => syncRef.current());
   const inbox = useInbox(filters, broadcast);
@@ -130,11 +148,22 @@ export function InboxPage() {
     setDetailVersion((value) => value + 1);
   };
 
+  const notifyArrival = useArrivalNotify();
   const stream = useEventStream({
-    onEvent: () => {
-      inbox.handleSignal();
-      void loadTopics();
-      setDetailVersion((value) => value + 1);
+    onEvent: (event) => {
+      if (event.event === "message") {
+        notifyArrival(event.id);
+        pendingNewMessage.current = true;
+      }
+      // 批量操作会逐条广播；合并到一次刷新，避免事件风暴。
+      if (eventTimer.current !== null) return;
+      eventTimer.current = window.setTimeout(() => {
+        eventTimer.current = null;
+        inbox.handleSignal(pendingNewMessage.current);
+        pendingNewMessage.current = false;
+        void loadTopics();
+        setDetailVersion((value) => value + 1);
+      }, 150);
     },
     onOpen: (reconnected) => {
       if (!reconnected) return;
@@ -166,6 +195,41 @@ export function InboxPage() {
       void loadTopics();
     },
     [inbox, loadTopics],
+  );
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleSelectMode = useCallback(() => {
+    setSelectMode((current) => !current);
+    setSelected(new Set());
+  }, []);
+
+  const handleBatch = useCallback(
+    async (action: BatchAction) => {
+      if (selected.size === 0) return;
+      try {
+        const result = await batchMessages([...selected], action);
+        push(
+          result.failed > 0 ? `已处理 ${result.updated} 条，${result.failed} 条失败` : `已处理 ${result.updated} 条`,
+          result.failed > 0 ? "danger" : "success",
+        );
+        setSelected(new Set());
+        setSelectMode(false);
+        inbox.refresh();
+        notifyWorkspace();
+        void loadTopics();
+      } catch (cause) {
+        push(cause instanceof Error ? cause.message : "批量操作失败", "danger");
+      }
+    },
+    [selected, push, inbox, loadTopics],
   );
 
   const handleDetailMissing = useCallback(() => {
@@ -230,6 +294,7 @@ export function InboxPage() {
   );
   const unread = overview.data?.unread ?? 0;
   const total = overview.data?.messages ?? 0;
+  const exportHref = useMemo(() => exportMessagesUrl(filters, "csv"), [filters]);
   const topicCount = topics.length;
   const currentTopic = topics.find((item) => item.name === filters.topic);
 
@@ -417,6 +482,18 @@ export function InboxPage() {
               <PinIcon size={16} />
             </button>
 
+            <button
+              type="button"
+              className="text-button"
+              onClick={toggleSelectMode}
+              aria-pressed={selectMode}
+            >
+              {selectMode ? "退出选择" : "选择"}
+            </button>
+            <a className="text-button" href={exportHref}>
+              导出 CSV
+            </a>
+
             {hasFilters && (
               <button
                 type="button"
@@ -436,6 +513,34 @@ export function InboxPage() {
               </button>
             )}
           </div>
+
+          {selectMode && (
+            <div className="bulk-bar" role="toolbar" aria-label="批量操作">
+              <span className="mono">{selected.size} 条已选</span>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("read")}>
+                已读
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("unread")}>
+                未读
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("pin")}>
+                钉住
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={selected.size === 0} onClick={() => void handleBatch("archive")}>
+                归档
+              </button>
+              <button type="button" className="btn btn-danger-ghost btn-sm" disabled={selected.size === 0} onClick={() => setBulkDeleteOpen(true)}>
+                删除
+              </button>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setSelected(new Set(inbox.state.items.map((item) => item.id)))}
+              >
+                全选本页
+              </button>
+            </div>
+          )}
 
           {inbox.state.error && inbox.state.status === "ready" && (
             <div className="list-inline-error">
@@ -514,6 +619,9 @@ export function InboxPage() {
                 key={item.id}
                 item={item}
                 active={item.id === selectedId}
+                selectMode={selectMode}
+                selected={selected.has(item.id)}
+                onSelect={() => toggleSelected(item.id)}
                 onOpen={() => applyParams({ id: item.id })}
                 onTogglePin={() => void handleTogglePin(item)}
                 pinning={false}
@@ -576,6 +684,19 @@ export function InboxPage() {
         busy={clearing}
         onCancel={() => setConfirmClear(false)}
         onConfirm={() => void handleClearTopic()}
+      />
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title={`删除选中的 ${selected.size} 条消息？`}
+        description="删除会同时回收附件，不可恢复。"
+        confirmLabel="删除消息"
+        danger
+        onCancel={() => setBulkDeleteOpen(false)}
+        onConfirm={() => {
+          setBulkDeleteOpen(false);
+          void handleBatch("delete");
+        }}
       />
 
       <ToastViewport toast={toast} />

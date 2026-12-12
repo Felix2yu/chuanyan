@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -28,11 +27,12 @@ type Handler struct {
 	maxMessageBytes         int64
 	maxAttachmentBytes      int64
 	maxTotalAttachmentBytes int64
+	baseURL                 string
 	logger                  *slog.Logger
 }
 
 // New 创建投递入口处理器。
-func New(service *message.Service, authService *auth.Service, st *store.Store, attachments *attachment.Store, maxMessageBytes, maxAttachmentBytes, maxTotalAttachmentBytes int64, logger *slog.Logger) *Handler {
+func New(service *message.Service, authService *auth.Service, st *store.Store, attachments *attachment.Store, maxMessageBytes, maxAttachmentBytes, maxTotalAttachmentBytes int64, baseURL string, logger *slog.Logger) *Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -44,6 +44,7 @@ func New(service *message.Service, authService *auth.Service, st *store.Store, a
 		maxMessageBytes:         maxMessageBytes,
 		maxAttachmentBytes:      maxAttachmentBytes,
 		maxTotalAttachmentBytes: maxTotalAttachmentBytes,
+		baseURL:                 strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		logger:                  logger,
 	}
 }
@@ -62,45 +63,69 @@ func (h *Handler) FileHandler() http.Handler {
 	return mux
 }
 
-// handleJSONPublish 处理 Apprise 无附件投递：POST /，JSON 中带 topic。
+// handleJSONPublish 处理无附件投递：POST /，JSON 中带 topic；支持多段 JSON 批量发布。
 func (h *Handler) handleJSONPublish(w http.ResponseWriter, r *http.Request) {
-	params, err := parseJSONPublish(w, r, h.maxMessageBytes)
+	identity, err := h.authenticate(r)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	if err := requireTopic(params.topic); err != nil {
-		h.fail(w, err)
-		return
-	}
-	if int64(len(params.message)) > h.maxMessageBytes {
-		h.fail(w, newPublishError(http.StatusRequestEntityTooLarge, "message too large"))
-		return
-	}
-	identity, err := h.authorize(r, auth.PermissionPublish, params.topic)
+	meta, err := parseHeaderMeta(r)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	result, err := h.service.Publish(r.Context(), message.PublishInput{
-		Topic:         params.topic,
-		Title:         params.title,
-		Message:       params.message,
-		Priority:      params.priority,
-		Tags:          params.tags,
-		Actions:       params.actions,
-		Click:         params.click,
-		Icon:          params.icon,
-		Attachment:    params.attachment,
-		ContentType:   params.contentType(),
-		Cacheable:     true,
-		OriginTokenID: identity.TokenID,
-	})
+	bodies, err := decodePublishBodies(w, r, h.maxMessageBytes)
 	if err != nil {
-		h.publishFailure(w, err, params.topic)
+		h.fail(w, err)
 		return
 	}
-	h.writeSuccess(w, result)
+
+	params := make([]*publishParams, 0, len(bodies))
+	for index := range bodies {
+		item, err := buildJSONParams(meta, &bodies[index])
+		if err != nil {
+			h.fail(w, indexedError(index, len(bodies), err))
+			return
+		}
+		if err := requireTopic(item.topic); err != nil {
+			h.fail(w, indexedError(index, len(bodies), err))
+			return
+		}
+		if int64(len(item.message)) > h.maxMessageBytes {
+			h.fail(w, indexedError(index, len(bodies), newPublishError(http.StatusRequestEntityTooLarge, "message too large")))
+			return
+		}
+		if !identity.Can(auth.PermissionPublish) || !identity.CanTopic(item.topic) {
+			h.fail(w, indexedError(index, len(bodies), newPublishError(http.StatusForbidden, "forbidden")))
+			return
+		}
+		params = append(params, item)
+	}
+
+	results := make([]model.Message, 0, len(params))
+	for _, item := range params {
+		result, err := h.service.Publish(r.Context(), message.PublishInput{
+			Topic:         item.topic,
+			Title:         item.title,
+			Message:       item.message,
+			Priority:      item.priority,
+			Tags:          item.tags,
+			Actions:       item.actions,
+			Click:         item.click,
+			Icon:          item.icon,
+			Attachment:    item.attachment,
+			ContentType:   item.contentType(),
+			Cacheable:     true,
+			OriginTokenID: identity.TokenID,
+		})
+		if err != nil {
+			h.publishFailure(w, err, item.topic)
+			return
+		}
+		results = append(results, result)
+	}
+	h.writeResults(w, results)
 }
 
 // handleAttachmentPublish 处理 Apprise 附件投递：POST /<topic>?filename=...，正文为原始字节。
@@ -145,22 +170,31 @@ func (h *Handler) handleAttachmentPublish(w http.ResponseWriter, r *http.Request
 		Name: stored.Name,
 		Type: stored.MIMEType,
 		Size: stored.Size,
-		URL:  absoluteURL(r, "/file/"+stored.Key),
+		URL:  h.absoluteURL(r, "/file/"+stored.Key),
 	}
 	if params.message == "" {
 		params.message = "You received a file: " + stored.Name
 	}
+	attachmentText := ""
+	if isTextualMIME(stored.MIMEType) {
+		if text, ok, err := h.attachments.ReadText(stored.Key, maxIndexedAttachmentText); err != nil {
+			h.logger.Warn("读取附件文本失败", "key", stored.Key, "err", err)
+		} else if ok {
+			attachmentText = text
+		}
+	}
 	result, err := h.service.Publish(r.Context(), message.PublishInput{
-		ID:         messageID,
-		Topic:      params.topic,
-		Title:      params.title,
-		Message:    params.message,
-		Priority:   params.priority,
-		Tags:       params.tags,
-		Actions:    params.actions,
-		Click:      params.click,
-		Icon:       params.icon,
-		Attachment: params.attachment,
+		ID:             messageID,
+		Topic:          params.topic,
+		Title:          params.title,
+		Message:        params.message,
+		Priority:       params.priority,
+		Tags:           params.tags,
+		Actions:        params.actions,
+		Click:          params.click,
+		Icon:           params.icon,
+		Attachment:     params.attachment,
+		AttachmentText: attachmentText,
 		AttachmentFile: &message.PublishAttachment{
 			StorageKey: stored.Key,
 			Name:       stored.Name,
@@ -183,12 +217,21 @@ func (h *Handler) handleAttachmentPublish(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) authorize(r *http.Request, permission, topic string) (*auth.Identity, error) {
-	identity, err := h.auth.AuthenticateRequest(r.Context(), r)
+	identity, err := h.authenticate(r)
 	if err != nil {
-		return nil, newPublishError(http.StatusUnauthorized, "unauthorized")
+		return nil, err
 	}
 	if !identity.Can(permission) || !identity.CanTopic(topic) {
 		return nil, newPublishError(http.StatusForbidden, "forbidden")
+	}
+	return identity, nil
+}
+
+// authenticate 只校验凭证；批量发布时主题授权按每条消息单独判断。
+func (h *Handler) authenticate(r *http.Request) (*auth.Identity, error) {
+	identity, err := h.auth.AuthenticateRequest(r.Context(), r)
+	if err != nil {
+		return nil, newPublishError(http.StatusUnauthorized, "unauthorized")
 	}
 	return identity, nil
 }
@@ -248,6 +291,21 @@ func (h *Handler) writeSuccess(w http.ResponseWriter, result model.Message) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"ok": "true", "id": result.ID})
 }
 
+// writeResults 单条保持 {"ok","id"}，批量返回 {"ok","ids"}。
+func (h *Handler) writeResults(w http.ResponseWriter, results []model.Message) {
+	if len(results) == 1 {
+		h.writeSuccess(w, results[0])
+		return
+	}
+	ids := make([]string, len(results))
+	for index, item := range results {
+		ids[index] = item.ID
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": "true", "ids": ids})
+}
+
 // handleDownload 校验令牌与主题后流式返回附件。
 func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.auth.AuthenticateRequest(r.Context(), r)
@@ -292,6 +350,19 @@ func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, record.Name, time.Unix(record.CreatedAt, 0), file)
 }
 
+// maxIndexedAttachmentText 限制进入全文索引的附件正文大小。
+const maxIndexedAttachmentText = 64 * 1024
+
+// isTextualMIME 判断附件是否值得抽取文本进入检索。
+func isTextualMIME(mimeType string) bool {
+	media := strings.ToLower(strings.TrimSpace(strings.SplitN(mimeType, ";", 2)[0]))
+	switch media {
+	case "application/json", "application/xml", "application/x-yaml", "application/yaml":
+		return true
+	}
+	return strings.HasPrefix(media, "text/")
+}
+
 // inlineSafeImageTypes 只允许不会被当作可执行文档的光栅图片内联预览。
 var inlineSafeImageTypes = map[string]struct{}{
 	"image/png":                {},
@@ -309,7 +380,49 @@ func contentDisposition(name, mimeType string) string {
 	if inlineSafeImage(mimeType) {
 		disposition = "inline"
 	}
-	return fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(name))
+	// 同时给出 ASCII 回退与 RFC 5987 的 UTF-8 形式；attr-char 之外的字节全部百分号转义。
+	return fmt.Sprintf("%s; filename=%q; filename*=UTF-8''%s", disposition, asciiFilename(name), rfc5987Escape(name))
+}
+
+func asciiFilename(name string) string {
+	var builder strings.Builder
+	for _, r := range name {
+		if r >= 0x20 && r < 0x7f && r != '"' && r != '\\' {
+			builder.WriteRune(r)
+		} else {
+			builder.WriteByte('_')
+		}
+	}
+	out := builder.String()
+	if out == "" {
+		return "attachment"
+	}
+	return out
+}
+
+func rfc5987Escape(value string) string {
+	var builder strings.Builder
+	for index := 0; index < len(value); index++ {
+		c := value[index]
+		if isAttrChar(c) {
+			builder.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&builder, "%%%02X", c)
+	}
+	return builder.String()
+}
+
+func isAttrChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '&', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
 }
 
 func inlineSafeImage(mimeType string) bool {
@@ -318,7 +431,12 @@ func inlineSafeImage(mimeType string) bool {
 	return ok
 }
 
-func absoluteURL(r *http.Request, path string) string {
+// absoluteURL 优先使用配置的对外地址；未配置时才回退到请求 Host，
+// 避免伪造 Host 头把附件下载地址指向外部站点。
+func (h *Handler) absoluteURL(r *http.Request, path string) string {
+	if h.baseURL != "" {
+		return h.baseURL + path
+	}
 	scheme := "http"
 	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
 		scheme = "https"

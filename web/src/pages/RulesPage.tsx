@@ -44,7 +44,7 @@ interface RuleForm {
   sourcePattern: string;
   minPriority: number;
   tags: string;
-  actionType: "webhook" | "topic";
+  actionType: "webhook" | "apprise" | "topic";
   targetTopic: string;
   webhookUrl: string;
   method: string;
@@ -111,6 +111,7 @@ function parseTags(value: string): string[] {
 
 function ruleSummary(rule: Rule): string {
   if (rule.action_type === "topic") return `转发到主题 #${rule.target_topic}`;
+  if (rule.action_type === "apprise") return `Apprise ${rule.webhook_url}`;
   return `${rule.method || "POST"} ${rule.webhook_url}`;
 }
 
@@ -128,6 +129,10 @@ export function RulesPage() {
   const [deleting, setDeleting] = useState(false);
   const [busyTarget, setBusyTarget] = useState<number | null>(null);
   const [testTargetRule, setTestTargetRule] = useState<Rule | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
   const [testForm, setTestForm] = useState({ topic: "", priority: 3, tags: "" });
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<RuleTestMatch | null>(null);
@@ -214,17 +219,21 @@ export function RulesPage() {
       payload.target_topic = target;
     } else {
       const url = source.webhookUrl.trim();
-      if (!url) return "请填写 Webhook 地址";
+      if (!url) return source.actionType === "apprise" ? "请填写 Apprise 地址" : "请填写 Webhook 地址";
       payload.webhook_url = url;
-      payload.method = source.method;
+      payload.method = source.actionType === "apprise" ? "POST" : source.method;
     }
 
-    if (source.actionType === "webhook") {
-      const secret = source.signingSecret.trim();
-      if (source.clearSigningSecret) {
-        payload.signing_secret = "";
-      } else if (secret) {
-        payload.signing_secret = secret;
+    if (source.actionType !== "topic") {
+      if (source.actionType === "webhook") {
+        const secret = source.signingSecret.trim();
+        if (source.clearSigningSecret) {
+          payload.signing_secret = "";
+        } else if (secret) {
+          payload.signing_secret = secret;
+        } else {
+          payload.signing_secret = null;
+        }
       } else {
         payload.signing_secret = null;
       }
@@ -344,6 +353,102 @@ export function RulesPage() {
     }
   };
 
+  const openCopy = (rule: Rule) => {
+    const base = formFromRule(rule);
+    setForm({
+      ...base,
+      id: undefined,
+      name: `${rule.name} 副本`.slice(0, 64),
+      // 掩码无法还原，复制时清空请求头与签名密钥。
+      headerRows: [],
+      headersBaseline: "[]",
+      clearHeaders: true,
+      signingSecret: "",
+      clearSigningSecret: false,
+      signingConfigured: false,
+    });
+    setFormError("");
+    setEditorOpen(true);
+  };
+
+  const handleExport = () => {
+    const payload = rules.map((rule) => ({
+      name: rule.name,
+      enabled: rule.enabled,
+      source_pattern: rule.source_pattern,
+      min_priority: rule.min_priority,
+      required_tags: rule.required_tags,
+      action_type: rule.action_type,
+      target_topic: rule.target_topic ?? "",
+      webhook_url: rule.webhook_url ?? "",
+      method: rule.method ?? "POST",
+    }));
+    const blob = new Blob([JSON.stringify({ rules: payload }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "chuanyan-rules.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    push("规则已导出（不含加密的请求头与签名密钥）", "success");
+  };
+
+  const handleImport = async () => {
+    setImportError("");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(importText);
+    } catch {
+      setImportError("不是合法的 JSON");
+      return;
+    }
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object" && Array.isArray((parsed as { rules?: unknown }).rules)
+        ? (parsed as { rules: unknown[] }).rules
+        : null;
+    if (!list) {
+      setImportError('需要规则数组，或 {"rules": [...]} 形式');
+      return;
+    }
+    setImporting(true);
+    let created = 0;
+    const failures: string[] = [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== "object") {
+        failures.push("条目不是对象");
+        continue;
+      }
+      const item = entry as Record<string, unknown>;
+      try {
+        await createRule({
+          name: String(item.name ?? ""),
+          enabled: item.enabled === undefined ? true : Boolean(item.enabled),
+          source_pattern: String(item.source_pattern ?? ""),
+          min_priority: Number(item.min_priority ?? 1),
+          required_tags: Array.isArray(item.required_tags) ? (item.required_tags as string[]) : [],
+          action_type: (item.action_type as "webhook" | "apprise" | "topic") ?? "webhook",
+          target_topic: item.target_topic ? String(item.target_topic) : undefined,
+          webhook_url: item.webhook_url ? String(item.webhook_url) : undefined,
+          method: item.method ? String(item.method) : undefined,
+        });
+        created++;
+      } catch (err) {
+        failures.push(`${String(item.name ?? "未命名")}: ${err instanceof Error ? err.message : "失败"}`);
+      }
+    }
+    setImporting(false);
+    if (failures.length > 0) {
+      setImportError(`已创建 ${created} 条；失败 ${failures.length} 条：${failures.slice(0, 3).join("；")}`);
+    } else {
+      setImportOpen(false);
+      setImportText("");
+      push(`已导入 ${created} 条规则`, "success");
+    }
+    await load(true);
+    notifyWorkspace();
+  };
+
   const handleDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -368,6 +473,12 @@ export function RulesPage() {
         description="让一条消息跨过应用边界：匹配来源、优先级与标签，然后转发到主题或调用 Webhook。"
         actions={
           <>
+            <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={rules.length === 0}>
+              导出
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => setImportOpen(true)}>
+              导入
+            </button>
             <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={status === "loading"}>
               <RefreshIcon size={16} />
               刷新
@@ -392,9 +503,9 @@ export function RulesPage() {
           <span className="stat-hint">正在监听来源消息</span>
         </div>
         <div className="stat-card">
-          <span className="mono stat-label">WEBHOOK</span>
-          <span className="stat-value">{rules.filter((rule) => rule.action_type === "webhook").length}</span>
-          <span className="stat-hint">调用外部服务</span>
+          <span className="mono stat-label">OUTBOUND</span>
+          <span className="stat-value">{rules.filter((rule) => rule.action_type !== "topic").length}</span>
+          <span className="stat-hint">Webhook 与 Apprise</span>
         </div>
       </div>
 
@@ -438,7 +549,7 @@ export function RulesPage() {
                     {rule.enabled ? "已启用" : "已停用"}
                   </span>
                   <span className={`chip mono action-chip is-${rule.action_type}`}>
-                    {rule.action_type === "topic" ? "TOPIC" : "WEBHOOK"}
+                    {rule.action_type === "topic" ? "TOPIC" : rule.action_type === "apprise" ? "APPRISE" : "WEBHOOK"}
                   </span>
                 </div>
                 <p className="rule-flow">
@@ -485,6 +596,9 @@ export function RulesPage() {
                 >
                   <PlayIcon size={14} />
                   测试目标
+                </button>
+                <button type="button" className="icon-button" onClick={() => openCopy(rule)} aria-label="复制规则" title="复制规则">
+                  <CopyIcon size={16} />
                 </button>
                 <button type="button" className="icon-button" onClick={() => openEdit(rule)} aria-label="编辑规则" title="编辑规则">
                   <PencilIcon size={16} />
@@ -596,6 +710,15 @@ export function RulesPage() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={form.actionType === "apprise"}
+                className={`segment${form.actionType === "apprise" ? " is-active" : ""}`}
+                onClick={() => patchForm({ actionType: "apprise" })}
+              >
+                调用 Apprise
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={form.actionType === "topic"}
                 className={`segment${form.actionType === "topic" ? " is-active" : ""}`}
                 onClick={() => patchForm({ actionType: "topic" })}
@@ -625,28 +748,34 @@ export function RulesPage() {
             <>
               <div className="form-row rule-webhook-row">
                 <label className="field">
-                  <span className="field-label">Webhook 地址</span>
+                  <span className="field-label">{form.actionType === "apprise" ? "Apprise API 地址" : "Webhook 地址"}</span>
                   <input
                     className="input"
                     value={form.webhookUrl}
-                    placeholder="https://example.com/hooks/chuanyan"
+                    placeholder={
+                      form.actionType === "apprise"
+                        ? "https://apprise.example.com/notify/chuanyan"
+                        : "https://example.com/hooks/chuanyan"
+                    }
                     onChange={(event) => patchForm({ webhookUrl: event.target.value })}
                   />
                 </label>
-                <label className="field">
-                  <span className="field-label">方法</span>
-                  <select
-                    className="input"
-                    value={form.method}
-                    onChange={(event) => patchForm({ method: event.target.value })}
-                  >
-                    {methodOptions.map((method) => (
-                      <option key={method} value={method}>
-                        {method}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {form.actionType === "webhook" && (
+                  <label className="field">
+                    <span className="field-label">方法</span>
+                    <select
+                      className="input"
+                      value={form.method}
+                      onChange={(event) => patchForm({ method: event.target.value })}
+                    >
+                      {methodOptions.map((method) => (
+                        <option key={method} value={method}>
+                          {method}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
 
               <div className="field">
@@ -675,6 +804,10 @@ export function RulesPage() {
                           value={row.value}
                           placeholder={row.masked ? "重新填写以替换" : "值"}
                           aria-label={`${row.name || "请求头"}的值`}
+                          // 掩码只作占位语义：聚焦时全选，输入即整体替换，避免拼出“掩码+字符”的假值。
+                          onFocus={(event) => {
+                            if (row.masked) event.currentTarget.select();
+                          }}
                           onChange={(event) =>
                             updateHeader(row.key, { value: event.target.value, masked: false })
                           }
@@ -710,11 +843,13 @@ export function RulesPage() {
                 {headersDirty && <span className="field-hint">保存时会替换请求头集合。</span>}
               </div>
 
+              {form.actionType === "webhook" && (
               <div className="field">
                 <span className="field-label">出站签名密钥（HMAC-SHA256）</span>
                 <input
                   className="input"
-                  type="text"
+                  type="password"
+                  autoComplete="new-password"
                   value={form.signingSecret}
                   placeholder={form.signingConfigured ? "留空保持原密钥，输入则替换" : "16-256 个字符，留空则不签名"}
                   aria-label="出站签名密钥"
@@ -737,6 +872,7 @@ export function RulesPage() {
                   </label>
                 )}
               </div>
+              )}
             </>
           )}
 
@@ -808,6 +944,36 @@ export function RulesPage() {
           )}
           {testError && <p className="form-error">{testError}</p>}
         </div>
+      </Dialog>
+
+      <Dialog
+        open={importOpen}
+        eyebrow="IMPORT RULES"
+        title="导入规则"
+        description={'粘贴导出的 JSON（数组或 {"rules": [...]}）。不含加密请求头与签名密钥，导入后需要重新填写。'}
+        onClose={() => (importing ? undefined : setImportOpen(false))}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setImportOpen(false)} disabled={importing}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => void handleImport()} disabled={importing || !importText.trim()}>
+              {importing ? "导入中…" : "导入"}
+            </button>
+          </>
+        }
+      >
+        <label className="field">
+          <span className="field-label">规则 JSON</span>
+          <textarea
+            className="input mono"
+            rows={10}
+            value={importText}
+            placeholder={'{"rules": [{"name": "转发", "source_pattern": "alerts", "action_type": "topic", "target_topic": "digest"}]}'}
+            onChange={(event) => setImportText(event.target.value)}
+          />
+        </label>
+        {importError && <p className="form-error">{importError}</p>}
       </Dialog>
 
       <ConfirmDialog

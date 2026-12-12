@@ -59,12 +59,18 @@ export function MessageRow({
   onOpen,
   onTogglePin,
   pinning,
+  selectMode = false,
+  selected = false,
+  onSelect,
 }: {
   item: MessageItem;
   active: boolean;
   onOpen: () => void;
   onTogglePin: () => void;
   pinning: boolean;
+  selectMode?: boolean;
+  selected?: boolean;
+  onSelect?: () => void;
 }) {
   const tags = unmatchedTags(item.tags);
   const emojis = emojiList(item.tags).join(" ");
@@ -78,6 +84,15 @@ export function MessageRow({
         active ? " is-active" : ""
       }${item.pinned ? " is-pinned" : ""}`}
     >
+      {selectMode && (
+        <input
+          type="checkbox"
+          className="row-select"
+          checked={selected}
+          onChange={() => onSelect?.()}
+          aria-label="选择消息"
+        />
+      )}
       <button type="button" className="message-hit" onClick={onOpen} aria-current={active}>
         <span className="unread-dot" aria-hidden="true" />
         <span className="message-main">

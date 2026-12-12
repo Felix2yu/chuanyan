@@ -3,6 +3,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,13 +15,15 @@ import (
 const (
 	// DefaultAddr 默认只监听回环地址，避免个人服务无意暴露到局域网或公网。
 	DefaultAddr                    = "127.0.0.1:8090"
-	DefaultMaxMessageBytes         = 64 * 1024
+	DefaultMaxMessageBytes         = 256 * 1024
 	DefaultMaxAttachmentBytes      = 15 * 1024 * 1024
-	DefaultMaxTotalAttachmentBytes = 0
+	DefaultMaxTotalAttachmentBytes = 1024 * 1024 * 1024
 	DefaultRetentionSeconds        = 0
 	DefaultCleanupInterval         = 15 * time.Minute
 	DefaultHTTPTimeout             = 10 * time.Second
 	DefaultShutdownTimeout         = 10 * time.Second
+	DefaultIngressRate             = 2.0
+	DefaultIngressBurst            = 40
 )
 
 // Config 是传言进程的全部运行时配置。
@@ -36,6 +40,8 @@ type Config struct {
 	CleanupInterval         time.Duration
 	HTTPTimeout             time.Duration
 	ShutdownTimeout         time.Duration
+	IngressRate             float64
+	IngressBurst            int
 }
 
 // Load 使用当前进程环境变量加载配置。
@@ -61,6 +67,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		CleanupInterval:         DefaultCleanupInterval,
 		HTTPTimeout:             DefaultHTTPTimeout,
 		ShutdownTimeout:         DefaultShutdownTimeout,
+		IngressRate:             DefaultIngressRate,
+		IngressBurst:            DefaultIngressBurst,
 	}
 	if v := strings.TrimSpace(getenv("CHUANYAN_ADDR")); v != "" {
 		cfg.Addr = v
@@ -92,6 +100,14 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	if err := durationEnv(getenv, "CHUANYAN_SHUTDOWN_TIMEOUT", &cfg.ShutdownTimeout); err != nil {
 		return Config{}, err
 	}
+	if err := floatEnv(getenv, "CHUANYAN_INGRESS_RATE", &cfg.IngressRate); err != nil {
+		return Config{}, err
+	}
+	burst := int64(cfg.IngressBurst)
+	if err := intEnv(getenv, "CHUANYAN_INGRESS_BURST", &burst, 1); err != nil {
+		return Config{}, err
+	}
+	cfg.IngressBurst = int(burst)
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
@@ -123,8 +139,17 @@ func (c Config) validate() error {
 	if strings.TrimSpace(c.Addr) == "" {
 		return fmt.Errorf("CHUANYAN_ADDR 不能为空")
 	}
+	if _, _, err := net.SplitHostPort(c.Addr); err != nil {
+		return fmt.Errorf("CHUANYAN_ADDR 需要 host:port 形式: %w", err)
+	}
 	if strings.TrimSpace(c.DataDir) == "" {
 		return fmt.Errorf("CHUANYAN_DATA_DIR 不能为空")
+	}
+	if c.BaseURL != "" {
+		parsed, err := url.Parse(c.BaseURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("CHUANYAN_BASE_URL 需要 http(s) 绝对地址")
+		}
 	}
 	if c.MaxMessageBytes <= 0 {
 		return fmt.Errorf("CHUANYAN_MAX_MESSAGE_BYTES 必须大于 0")
@@ -146,6 +171,12 @@ func (c Config) validate() error {
 	}
 	if c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("CHUANYAN_SHUTDOWN_TIMEOUT 必须大于 0")
+	}
+	if c.IngressRate <= 0 {
+		return fmt.Errorf("CHUANYAN_INGRESS_RATE 必须大于 0")
+	}
+	if c.IngressBurst <= 0 {
+		return fmt.Errorf("CHUANYAN_INGRESS_BURST 必须大于 0")
 	}
 	return nil
 }
@@ -185,6 +216,22 @@ func intEnv(getenv func(string) string, key string, dst *int64, min int64) error
 	}
 	if value < min {
 		return fmt.Errorf("%s 不能小于 %d", key, min)
+	}
+	*dst = value
+	return nil
+}
+
+func floatEnv(getenv func(string) string, key string, dst *float64) error {
+	raw := strings.TrimSpace(getenv(key))
+	if raw == "" {
+		return nil
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fmt.Errorf("%s 需要数字: %w", key, err)
+	}
+	if value <= 0 {
+		return fmt.Errorf("%s 必须大于 0", key)
 	}
 	*dst = value
 	return nil
