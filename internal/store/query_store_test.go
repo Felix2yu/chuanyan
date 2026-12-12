@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -359,5 +360,122 @@ func TestQueryMessagesUsesProjectionIndex(t *testing.T) {
 	}
 	if !strings.Contains(plan.String(), "idx_message_state_current") {
 		t.Fatalf("消息列表查询应使用投影索引，实际计划:\n%s", plan.String())
+	}
+}
+
+func TestQueryMessagesSearchUsesFTSForLongQueries(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	publish := func(id, title, body string) {
+		t.Helper()
+		if err := st.PublishMessage(ctx, MessageRecord{
+			ID: id, Topic: "search", SequenceID: id, Event: model.EventMessage,
+			Time: now, Title: title, Body: body, Priority: 3,
+		}); err != nil {
+			t.Fatalf("发布消息失败: %v", err)
+		}
+	}
+	publish("search000001", "构建完成", "全部通过")
+	publish("search000002", "deploy", "hello world")
+
+	// 3 个字符及以上走 FTS5 trigram 子串匹配。
+	for _, query := range []string{"构建完", "构建完成", "ello"} {
+		page, err := st.QueryMessages(ctx, MessageFilter{Query: query})
+		if err != nil {
+			t.Fatalf("搜索 %q 失败: %v", query, err)
+		}
+		if len(page.Items) != 1 {
+			t.Fatalf("搜索 %q 命中 %d 条，期望 1", query, len(page.Items))
+		}
+	}
+
+	// 不足 3 个字符回退 LIKE。
+	page, err := st.QueryMessages(ctx, MessageFilter{Query: "构建"})
+	if err != nil {
+		t.Fatalf("短查询失败: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Message.ID != "search000001" {
+		t.Fatalf("短查询结果异常: %+v", page.Items)
+	}
+
+	if page, err := st.QueryMessages(ctx, MessageFilter{Query: "不存在"}); err != nil || len(page.Items) != 0 {
+		t.Fatalf("无结果查询异常: err=%v items=%d", err, len(page.Items))
+	}
+}
+
+func TestSearchMigrationBackfillsExistingMessages(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "chuanyan.db")
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("首次打开失败: %v", err)
+	}
+	now := time.Now().Unix()
+	if err := st.PublishMessage(ctx, MessageRecord{
+		ID: "backfill0001", Topic: "search", SequenceID: "backfill0001",
+		Event: model.EventMessage, Time: now, Title: "构建完成", Body: "全部通过", Priority: 3,
+	}); err != nil {
+		t.Fatalf("发布失败: %v", err)
+	}
+
+	// 模拟从 v3 升级：移除 0004 创建的对象与版本记录。
+	for _, statement := range []string{
+		`DROP TRIGGER IF EXISTS message_fts_insert`,
+		`DROP TRIGGER IF EXISTS message_fts_delete`,
+		`DROP TRIGGER IF EXISTS message_fts_update`,
+		`DROP TABLE IF EXISTS message_fts`,
+		`DROP INDEX IF EXISTS idx_messages_topic_seq`,
+		`DROP INDEX IF EXISTS idx_messages_expires`,
+		`DROP INDEX IF EXISTS idx_deliveries_due`,
+		`DELETE FROM schema_migrations WHERE version = 4`,
+	} {
+		if _, err := st.DB().Exec(statement); err != nil {
+			t.Fatalf("降级执行 %q 失败: %v", statement, err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("关闭失败: %v", err)
+	}
+
+	upgraded, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("升级打开失败: %v", err)
+	}
+	defer upgraded.Close()
+	page, err := upgraded.QueryMessages(ctx, MessageFilter{Query: "构建完"})
+	if err != nil {
+		t.Fatalf("搜索失败: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Message.ID != "backfill0001" {
+		t.Fatalf("升级后回填检索失败: %+v", page.Items)
+	}
+}
+
+func TestExportMessagesRespectsFilters(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	for index, id := range []string{"exportMsg001", "exportMsg002", "exportMsg003"} {
+		if err := st.PublishMessage(ctx, MessageRecord{
+			ID: id, Topic: "export", SequenceID: id, Event: model.EventMessage,
+			Time: now + int64(index), Body: "body-" + id, Priority: 3,
+		}); err != nil {
+			t.Fatalf("发布失败: %v", err)
+		}
+	}
+	items, err := st.ExportMessages(ctx, MessageFilter{Topic: "export"}, 100)
+	if err != nil {
+		t.Fatalf("导出失败: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("导出条数 = %d，期望 3", len(items))
+	}
+	if items[0].Message.ID != "exportMsg003" {
+		t.Fatalf("导出应按最新优先，得到 %s", items[0].Message.ID)
+	}
+	limited, err := st.ExportMessages(ctx, MessageFilter{Topic: "export"}, 2)
+	if err != nil || len(limited) != 2 {
+		t.Fatalf("导出上限失效: err=%v len=%d", err, len(limited))
 	}
 }

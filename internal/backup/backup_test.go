@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -109,5 +112,65 @@ func TestRunFailsWhenSecretMissing(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("失败时不应向 stdout 写数据，写了 %d 字节", out.Len())
+	}
+}
+
+func TestRunSkipsTempFilesAndWritesManifest(t *testing.T) {
+	dir := initDataDir(t)
+	attDir := filepath.Join(dir, "attachments")
+	if err := os.MkdirAll(attDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, "abc.bin"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, ".upload-stale"), []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, log bytes.Buffer
+	if err := backup.Run(dir, &out, &log); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	seen := namesIn(t, &out)
+	if seen["manifest.json"] == nil {
+		t.Fatalf("备份缺少 manifest.json，实际有 %v", seen)
+	}
+	if seen["attachments/.upload-stale"] != nil {
+		t.Fatal("临时上传文件不应被打进备份")
+	}
+	manifestFile := seen["manifest.json"]
+	rc, err := manifestFile.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	var manifest struct {
+		FormatVersion int `json:"format_version"`
+		Files         []struct {
+			Name   string `json:"name"`
+			Size   int64  `json:"size"`
+			SHA256 string `json:"sha256"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(rc).Decode(&manifest); err != nil {
+		t.Fatalf("解析清单失败: %v", err)
+	}
+	if manifest.FormatVersion != 1 {
+		t.Fatalf("清单版本 = %d", manifest.FormatVersion)
+	}
+	sum := sha256.Sum256([]byte("hello"))
+	want := hex.EncodeToString(sum[:])
+	found := false
+	for _, file := range manifest.Files {
+		if file.Name == "attachments/abc.bin" {
+			found = true
+			if file.Size != 5 || file.SHA256 != want {
+				t.Fatalf("清单条目异常: %+v", file)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("清单缺少附件条目: %+v", manifest.Files)
 	}
 }

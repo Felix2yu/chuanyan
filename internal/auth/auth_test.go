@@ -85,7 +85,7 @@ func TestBootstrapAdminOnlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("管理员认证失败: %v", err)
 	}
-	if !identity.IsAdmin || !identity.Can(PermissionManage) || !identity.CanTopic("any-topic") {
+	if !identity.IsAdmin || !identity.Can(PermissionPublish) || !identity.Can(PermissionSubscribe) || !identity.CanTopic("any-topic") {
 		t.Fatalf("管理员权限异常: %+v", identity)
 	}
 
@@ -131,7 +131,7 @@ func TestCreateTokenPermissionsAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("应用令牌认证失败: %v", err)
 	}
-	if !identity.Can(PermissionPublish) || identity.Can(PermissionManage) {
+	if !identity.Can(PermissionPublish) || identity.Can(PermissionSubscribe) {
 		t.Fatalf("权限不符合预期: %+v", identity)
 	}
 	if !identity.CanTopic("alerts") || !identity.CanTopic("build-123") || identity.CanTopic("other") {
@@ -337,5 +337,18 @@ func TestSameOrigin(t *testing.T) {
 		if got := SameOrigin(request); got != tc.want {
 			t.Fatalf("Origin=%q Fetch=%q 得到 %v，期望 %v", tc.origin, tc.fetch, got, tc.want)
 		}
+	}
+}
+
+func TestCreateTokenRejectsManagePermission(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	_, _, err := service.CreateToken(ctx, CreateTokenInput{
+		Name:          "legacy-manage",
+		Permissions:   []string{PermissionPublish, "manage"},
+		TopicPatterns: []string{"alerts"},
+	})
+	if err == nil {
+		t.Fatal("manage 作用域已被移除，创建令牌应失败")
 	}
 }

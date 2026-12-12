@@ -54,23 +54,17 @@ func TestRetentionPolicyRecomputeAndPin(t *testing.T) {
 		t.Fatalf("继承全局后到期时间 = %+v，期望 %d", got, created+3600)
 	}
 
-	if _, err := st.SetTopicRetention(ctx, "alerts", model.RetentionForever, 0, now); err != nil {
-		t.Fatalf("设置主题永久失败: %v", err)
-	}
+	setTopicRetention(t, st, "alerts", model.RetentionForever, 0, now)
 	if got := messageExpiresAt(t, st, "msg100000001"); got.Valid {
 		t.Fatalf("主题永久后不应有到期时间，得到 %d", got.Int64)
 	}
 
-	if _, err := st.SetTopicRetention(ctx, "alerts", model.RetentionDuration, 60, now); err != nil {
-		t.Fatalf("设置主题自定义保留失败: %v", err)
-	}
+	setTopicRetention(t, st, "alerts", model.RetentionDuration, 60, now)
 	if got := messageExpiresAt(t, st, "msg100000001"); !got.Valid || got.Int64 != created+60 {
 		t.Fatalf("主题自定义后到期时间 = %+v，期望 %d", got, created+60)
 	}
 
-	if _, err := st.SetTopicRetention(ctx, "alerts", model.RetentionInherit, 0, now); err != nil {
-		t.Fatalf("设置主题继承失败: %v", err)
-	}
+	setTopicRetention(t, st, "alerts", model.RetentionInherit, 0, now)
 	if got := messageExpiresAt(t, st, "msg100000001"); !got.Valid || got.Int64 != created+3600 {
 		t.Fatalf("恢复继承后到期时间 = %+v，期望 %d", got, created+3600)
 	}
@@ -185,5 +179,89 @@ func TestCleanupExpiredKeepsPinnedAndFutureMessages(t *testing.T) {
 		if message.Message.ID == "pinned000001" {
 			t.Fatal("取消钉住后到期消息应被清理")
 		}
+	}
+}
+
+func setTopicRetention(t *testing.T, st *Store, topic, mode string, seconds, now int64) {
+	t.Helper()
+	m, s := mode, seconds
+	if err := st.UpdateTopic(context.Background(), topic, TopicUpdate{RetentionMode: &m, RetentionSeconds: &s}, now, 0); err != nil {
+		t.Fatalf("设置主题保留失败: %v", err)
+	}
+}
+
+func TestUnpinRecomputesOnlyThatMessage(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	publishTestMessage(t, st, "unpinMsg0001", "alerts", now-1000, nil, nil)
+	publishTestMessage(t, st, "unpinMsg0002", "alerts", now-10, nil, nil)
+
+	setTopicRetention(t, st, "alerts", model.RetentionDuration, 60, now)
+	// 把第二条改成与 time+retention 不同的到期时间，用来识别是否被连带重算。
+	distinct := now + 9999
+	if _, err := st.DB().Exec(`UPDATE messages SET expires_at = ? WHERE id = ?`, distinct, "unpinMsg0002"); err != nil {
+		t.Fatalf("改写到期时间失败: %v", err)
+	}
+
+	if err := st.SetPinned(ctx, "alerts", "unpinMsg0001", true, now, 0); err != nil {
+		t.Fatalf("钉住失败: %v", err)
+	}
+	if err := st.SetPinned(ctx, "alerts", "unpinMsg0001", false, now, 0); err != nil {
+		t.Fatalf("取消钉住失败: %v", err)
+	}
+
+	if got := messageExpiresAt(t, st, "unpinMsg0001"); !got.Valid || got.Int64 != now-1000+60 {
+		t.Fatalf("取消钉住后到期时间 = %+v，期望 %d", got, now-1000+60)
+	}
+	if got := messageExpiresAt(t, st, "unpinMsg0002"); !got.Valid || got.Int64 != distinct {
+		t.Fatalf("同主题其它消息被连带重算: %+v，期望 %d", got, distinct)
+	}
+}
+
+func TestCleanupReportsAffectedTopics(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	past := now - 10
+	expired := past - 60
+	publishTestMessage(t, st, "cleanAlpha01", "alpha", past, &expired, nil)
+	publishTestMessage(t, st, "cleanBeta001", "beta", past, &expired, nil)
+
+	result, err := st.CleanupExpired(ctx, now)
+	if err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	if len(result.Topics) != 2 {
+		t.Fatalf("受影响主题 = %v，期望 2 个", result.Topics)
+	}
+	seen := map[string]bool{}
+	for _, topic := range result.Topics {
+		seen[topic] = true
+	}
+	if !seen["alpha"] || !seen["beta"] {
+		t.Fatalf("受影响主题 = %v，期望 alpha 与 beta", result.Topics)
+	}
+}
+
+func TestRetentionRecomputeCountsOnlyChanges(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	publishTestMessage(t, st, "countMsg0001", "alerts", now-10, nil, nil)
+
+	first, err := st.SetGlobalRetention(ctx, 3600, now)
+	if err != nil {
+		t.Fatalf("设置全局保留失败: %v", err)
+	}
+	if first != 1 {
+		t.Fatalf("首次重算 = %d，期望 1", first)
+	}
+	second, err := st.SetGlobalRetention(ctx, 3600, now)
+	if err != nil {
+		t.Fatalf("重复设置失败: %v", err)
+	}
+	if second != 0 {
+		t.Fatalf("值未变化时不应计入受影响行数，得到 %d", second)
 	}
 }

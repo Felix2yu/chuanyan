@@ -28,6 +28,11 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWithToken(t, testAdminToken)
+}
+
+func newTestEnvWithToken(t *testing.T, adminToken string) *testEnv {
+	t.Helper()
 	dir := t.TempDir()
 	cfg, err := config.LoadFrom(func(key string) string {
 		if key == "CHUANYAN_DATA_DIR" {
@@ -45,14 +50,14 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Cleanup(func() { st.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	authService := auth.New(st, cfg.BaseURL)
-	if err := authService.BootstrapAdmin(context.Background(), testAdminToken, logger); err != nil {
+	if err := authService.BootstrapAdmin(context.Background(), adminToken, logger); err != nil {
 		t.Fatalf("引导管理员失败: %v", err)
 	}
 	mux := http.NewServeMux()
 	hub := stream.NewHub(16)
 	h := New(message.New(st, cfg.RetentionSeconds, hub), authService, st,
 		attachment.New(cfg.AttachmentsDir()), cfg.MaxMessageBytes,
-		cfg.MaxAttachmentBytes, cfg.MaxTotalAttachmentBytes, logger)
+		cfg.MaxAttachmentBytes, cfg.MaxTotalAttachmentBytes, cfg.BaseURL, logger)
 	h.Register(mux)
 	return &testEnv{handler: mux, files: h.FileHandler(), store: st}
 }
@@ -186,5 +191,173 @@ func TestPublishRejectsInvalidRequests(t *testing.T) {
 				t.Fatalf("状态 = %d，期望 %d；body=%s", recorder.Code, tc.code, recorder.Body.String())
 			}
 		})
+	}
+}
+
+func TestJSONBodyFields(t *testing.T) {
+	env := newTestEnv(t)
+	body := `{"topic":"jobs","title":"构建","message":"完成","priority":5,"tags":["a","b"],"click":"https://example.com/c","icon":"https://example.com/i.png","markdown":true,"actions":[{"action":"view","label":"打开","url":"https://example.com/run"}]}`
+	recorder := env.do(http.MethodPost, "/", body, testAdminToken, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("发布状态 = %d，期望 200；body=%s", recorder.Code, recorder.Body.String())
+	}
+	items, err := env.store.CurrentMessages(context.Background(), "jobs", 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("查询消息失败: %v items=%d", err, len(items))
+	}
+	got := items[0].Message
+	if got.Priority != 5 || strings.Join(got.Tags, ",") != "a,b" {
+		t.Fatalf("优先级/标签异常: %+v", got)
+	}
+	if got.Click != "https://example.com/c" || got.Icon != "https://example.com/i.png" {
+		t.Fatalf("点击/图标异常: %+v", got)
+	}
+	if got.ContentType != "text/markdown" {
+		t.Fatalf("content_type = %q，期望 text/markdown", got.ContentType)
+	}
+	if len(got.Actions) != 1 || got.Actions[0].Action != "view" || got.Actions[0].Label != "打开" {
+		t.Fatalf("动作解析异常: %+v", got.Actions)
+	}
+}
+
+func TestJSONPriorityName(t *testing.T) {
+	env := newTestEnv(t)
+	recorder := env.do(http.MethodPost, "/", `{"topic":"jobs","message":"x","priority":"high"}`, testAdminToken, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("发布状态 = %d，期望 200；body=%s", recorder.Code, recorder.Body.String())
+	}
+	items, err := env.store.CurrentMessages(context.Background(), "jobs", 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("查询消息失败: %v items=%d", err, len(items))
+	}
+	if items[0].Message.Priority != 4 {
+		t.Fatalf("priority = %d，期望 4", items[0].Message.Priority)
+	}
+}
+
+func TestJSONHeaderPrecedence(t *testing.T) {
+	env := newTestEnv(t)
+	body := `{"topic":"jobs","message":"x","priority":5,"tags":["json"],"click":"https://example.com/json"}`
+	recorder := env.do(http.MethodPost, "/", body, testAdminToken, map[string]string{
+		"X-Priority": "low",
+		"X-Tags":     "header",
+		"X-Click":    "https://example.com/header",
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("发布状态 = %d，期望 200；body=%s", recorder.Code, recorder.Body.String())
+	}
+	items, err := env.store.CurrentMessages(context.Background(), "jobs", 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("查询消息失败: %v items=%d", err, len(items))
+	}
+	got := items[0].Message
+	if got.Priority != 2 || strings.Join(got.Tags, ",") != "header" || got.Click != "https://example.com/header" {
+		t.Fatalf("请求头未优先: %+v", got)
+	}
+}
+
+func TestJSONBatchPublish(t *testing.T) {
+	env := newTestEnv(t)
+	body := `{"topic":"jobs","message":"one"}` + "\n" + `{"topic":"jobs","message":"two"}`
+	recorder := env.do(http.MethodPost, "/", body, testAdminToken, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("发布状态 = %d，期望 200；body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if len(response.IDs) != 2 {
+		t.Fatalf("ids = %v，期望 2 条", response.IDs)
+	}
+	items, err := env.store.CurrentMessages(context.Background(), "jobs", 10)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("查询消息失败: %v items=%d", err, len(items))
+	}
+}
+
+func TestJSONRejectsUnsupportedAndUnknownFields(t *testing.T) {
+	env := newTestEnv(t)
+	tests := []struct {
+		name   string
+		body   string
+		header map[string]string
+	}{
+		{"未知字段", `{"topic":"jobs","message":"x","bogus":1}`, nil},
+		{"JSON delay", `{"topic":"jobs","message":"x","delay":"30m"}`, nil},
+		{"JSON email", `{"topic":"jobs","message":"x","email":"a@b.c"}`, nil},
+		{"头部 delay", `{"topic":"jobs","message":"x"}`, map[string]string{"X-Delay": "30m"}},
+		{"头部 email", `{"topic":"jobs","message":"x"}`, map[string]string{"X-Email": "a@b.c"}},
+		{"非法优先级", `{"topic":"jobs","message":"x","priority":9}`, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := env.do(http.MethodPost, "/", tc.body, testAdminToken, tc.header)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("状态 = %d，期望 400；body=%s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestAttachmentPublishRejectsDelay(t *testing.T) {
+	env := newTestEnv(t)
+	recorder := env.do(http.MethodPost, "/files?filename=a.txt", "data", testAdminToken, map[string]string{"X-Delay": "30m"})
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("状态 = %d，期望 400；body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestContentDispositionEscapesSpecialCharacters(t *testing.T) {
+	// attr-char 含 & 与 +，但不含 =；非 ASCII 只能出现在 filename* 里。
+	got := contentDisposition("report=1&2+3 报告.txt", "text/plain")
+	if !strings.Contains(got, `filename="report=1&2+3 __.txt"`) {
+		t.Fatalf("ASCII 回退不正确: %q", got)
+	}
+	if !strings.Contains(got, "filename*=UTF-8''report%3D1&2+3%20%E6%8A%A5%E5%91%8A.txt") {
+		t.Fatalf("RFC 5987 转义不正确: %q", got)
+	}
+}
+
+func TestAbsoluteURLPrefersConfiguredBaseURL(t *testing.T) {
+	handler := &Handler{baseURL: "https://notify.example.com"}
+	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	request.Host = "evil.example.net"
+	if got := handler.absoluteURL(request, "/file/abc"); got != "https://notify.example.com/file/abc" {
+		t.Fatalf("absoluteURL = %q", got)
+	}
+}
+
+func TestMessagePreservesWhitespace(t *testing.T) {
+	env := newTestEnv(t)
+	body := `{"topic":"jobs","message":"line1  \nline2 "}`
+	recorder := env.do(http.MethodPost, "/", body, testAdminToken, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("发布状态 = %d；body=%s", recorder.Code, recorder.Body.String())
+	}
+	items, err := env.store.CurrentMessages(context.Background(), "jobs", 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("查询消息失败: %v items=%d", err, len(items))
+	}
+	if items[0].Message.Message != "line1  \nline2 " {
+		t.Fatalf("正文被裁剪: %q", items[0].Message.Message)
+	}
+}
+
+func TestAttachmentTextIsSearchable(t *testing.T) {
+	env := newTestEnv(t)
+	path := "/files?filename=secret.txt&title=笔记&message=正文"
+	recorder := env.do(http.MethodPost, path, "里面藏着秘密口令四个字", testAdminToken, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("上传状态 = %d；body=%s", recorder.Code, recorder.Body.String())
+	}
+	page, err := env.store.QueryMessages(context.Background(), store.MessageFilter{Query: "秘密口令"})
+	if err != nil {
+		t.Fatalf("搜索失败: %v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("附件正文应可检索，命中 %d 条", len(page.Items))
 	}
 }

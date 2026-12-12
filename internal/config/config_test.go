@@ -93,3 +93,17 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateAddrAndBaseURL(t *testing.T) {
+	cases := []map[string]string{
+		{"CHUANYAN_ADDR": "127.0.0.1"},
+		{"CHUANYAN_BASE_URL": "ftp://example.com"},
+		{"CHUANYAN_BASE_URL": "https://"},
+	}
+	for _, env := range cases {
+		_, err := LoadFrom(func(key string) string { return env[key] })
+		if err == nil {
+			t.Fatalf("%v 应被拒绝", env)
+		}
+	}
+}

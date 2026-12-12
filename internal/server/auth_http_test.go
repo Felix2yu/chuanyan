@@ -86,6 +86,9 @@ func doJSON(t *testing.T, handler http.Handler, method, path, body string, cooki
 	request.Header.Set("Content-Type", "application/json")
 	if cookie != nil {
 		request.AddCookie(cookie)
+		// 浏览器发写请求时一定带来源信息；测试也按同样方式模拟。
+		request.Header.Set("Origin", "http://example.com")
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
 	}
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)

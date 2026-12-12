@@ -24,14 +24,14 @@ func TestMaintenanceEndpoint(t *testing.T) {
 	}
 
 	if err := st.RecordCleanup(t.Context(), store.CleanupStats{
-		At: 100, Projections: 2, ControlEvents: 1, Attachments: 3,
+		At: 100, Projections: 2, Events: 1, Attachments: 3,
 	}); err != nil {
 		t.Fatalf("写入清理统计失败: %v", err)
 	}
 	recorder, env = doJSON(t, handler, http.MethodGet, "/api/v1/maintenance", "", cookie, "")
 	decodeData(t, recorder, env, &view)
 	if view.LastCleanup == nil || view.LastCleanup.Projections != 2 ||
-		view.LastCleanup.ControlEvents != 1 || view.LastCleanup.Attachments != 3 {
+		view.LastCleanup.Events != 1 || view.LastCleanup.Attachments != 3 {
 		t.Fatalf("清理统计异常: %+v", view.LastCleanup)
 	}
 }

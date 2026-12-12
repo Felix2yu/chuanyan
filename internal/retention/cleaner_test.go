@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -106,4 +107,66 @@ func TestRunCleansOnStartup(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+type recordingPublisher struct {
+	events []model.Message
+}
+
+func (p *recordingPublisher) Publish(msg model.Message) {
+	p.events = append(p.events, msg)
+}
+
+func TestRunOnceBroadcastsAndReclaimsOrphans(t *testing.T) {
+	st, attachments, _ := newCleanerEnv(t)
+	publisher := &recordingPublisher{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cleaner := New(st, attachments, time.Hour, logger, WithPublisher(publisher))
+
+	key := publishExpiredAttachment(t, st, attachments, "cleaner00002")
+	orphanPath := filepath.Join(attachments.Dir(), "orphan00001.txt")
+	if err := os.WriteFile(orphanPath, []byte("orphan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cleaner.RunOnce(context.Background())
+
+	if len(publisher.events) != 1 || publisher.events[0].Topic != "cleanup" {
+		t.Fatalf("清理广播 = %+v，期望一次 cleanup 事件", publisher.events)
+	}
+	if _, err := attachments.Open(key); !errors.Is(err, attachment.ErrNotFound) {
+		t.Fatalf("过期附件应已删除: %v", err)
+	}
+	if _, err := os.Stat(orphanPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("孤儿文件应已回收: %v", err)
+	}
+}
+
+func TestEmptyCleanupDoesNotOverwriteEffectiveStats(t *testing.T) {
+	st, attachments, _ := newCleanerEnv(t)
+	ctx := context.Background()
+	if err := st.RecordCleanup(ctx, store.CleanupStats{At: 100, Projections: 7, Events: 3, Attachments: 2}); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	New(st, attachments, time.Hour, logger).RunOnce(ctx)
+
+	last, err := st.LastCleanup(ctx)
+	if err != nil || last == nil {
+		t.Fatalf("读取统计失败: %v", err)
+	}
+	if last.Projections != 7 || last.Events != 3 || last.Attachments != 2 {
+		t.Fatalf("空跑覆盖了有效统计: %+v", last)
+	}
+}
+
+func TestFirstEmptyCleanupRecordsTimestamp(t *testing.T) {
+	st, attachments, _ := newCleanerEnv(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	New(st, attachments, time.Hour, logger).RunOnce(context.Background())
+
+	last, err := st.LastCleanup(context.Background())
+	if err != nil || last == nil {
+		t.Fatalf("首次空跑应记录时间戳: %v", err)
+	}
 }

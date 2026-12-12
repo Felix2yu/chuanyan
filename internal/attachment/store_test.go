@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSaveOpenDelete(t *testing.T) {
@@ -119,5 +120,70 @@ func TestOpenRejectsUnsafeKey(t *testing.T) {
 		if _, err := store.Open(key); !errors.Is(err, ErrInvalidKey) {
 			t.Fatalf("键 %q 错误 = %v，期望 ErrInvalidKey", key, err)
 		}
+	}
+}
+
+func TestRemoveOrphans(t *testing.T) {
+	dir := t.TempDir()
+	st := New(dir)
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("abc123.txt")
+	write("zzz999.txt")
+	write(".upload-old")
+	write(".upload-new")
+	write("notes.md.bak")
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, ".upload-old"), old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	known := map[string]struct{}{"abc123.txt": {}}
+	removed, err := st.RemoveOrphans(known, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("回收失败: %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("回收数量 = %d，期望 2（孤儿 + 旧临时文件）", removed)
+	}
+	for name, want := range map[string]bool{
+		"abc123.txt":   true,
+		"zzz999.txt":   false,
+		".upload-old":  false,
+		".upload-new":  true,
+		"notes.md.bak": true,
+	} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if want && err != nil {
+			t.Errorf("%s 不应被删除: %v", name, err)
+		}
+		if !want && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s 应被删除，stat err = %v", name, err)
+		}
+	}
+}
+
+func TestReadTextAttachment(t *testing.T) {
+	dir := t.TempDir()
+	st := New(dir)
+	stored, err := st.Save("readText0001", "note.txt", strings.NewReader("构建完成\n全部通过"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, ok, err := st.ReadText(stored.Key, 64*1024)
+	if err != nil || !ok || !strings.Contains(text, "全部通过") {
+		t.Fatalf("读取文本附件失败: ok=%v err=%v text=%q", ok, err, text)
+	}
+
+	binary, err := st.Save("readText0002", "blob.bin", bytes.NewReader([]byte{0x00, 0x01, 0xff}), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.ReadText(binary.Key, 64*1024); err != nil || ok {
+		t.Fatalf("二进制附件不应返回文本: ok=%v err=%v", ok, err)
 	}
 }

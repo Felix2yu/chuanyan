@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -311,9 +312,11 @@ func TestLoopProtectionStopsAtRulePath(t *testing.T) {
 		t.Fatalf("发布消息失败: %v", err)
 	}
 
+	// 静默窗口取 1s：并发跑全量测试时 worker 可能排队超过 300ms，
+	// 窗口太短会提前判定“已收敛”，把在途转发算漏。
 	var lastCount int
 	lastChange := time.Now()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		var count, maxDepth int
 		if err := f.st.DB().QueryRow(`SELECT COUNT(*), COALESCE(MAX(bridge_depth), 0) FROM messages`).
@@ -323,7 +326,7 @@ func TestLoopProtectionStopsAtRulePath(t *testing.T) {
 		if count != lastCount {
 			lastCount = count
 			lastChange = time.Now()
-		} else if time.Since(lastChange) > 300*time.Millisecond {
+		} else if time.Since(lastChange) > time.Second {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -660,5 +663,81 @@ func TestWebhookWithMissingSecretFailsClosed(t *testing.T) {
 	case <-called:
 		t.Fatal("密钥损坏时不应发出请求")
 	default:
+	}
+}
+
+func TestTestTargetTopicDoesNotPublish(t *testing.T) {
+	f := newFixture(t)
+	rule := f.createRule(t, store.RuleInput{
+		Name:          "forward",
+		Enabled:       true,
+		SourcePattern: "alerts",
+		MinPriority:   1,
+		ActionType:    "topic",
+		TargetTopic:   "digest",
+	})
+
+	result := f.engine.TestTarget(context.Background(), rule)
+	if !result.Success {
+		t.Fatalf("主题目标测试应成功: %+v", result)
+	}
+	items, err := f.st.CurrentMessages(context.Background(), "digest", 10)
+	if err != nil {
+		t.Fatalf("查询目标主题失败: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("测试目标不应写入目标主题，实际 %d 条", len(items))
+	}
+}
+
+func TestWebhookDoesNotFollowRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://127.0.0.1:1/internal", http.StatusFound)
+	}))
+	defer target.Close()
+
+	f := newFixture(t)
+	rule := f.createRule(t, webhookRule(target.URL))
+	result := f.engine.TestTarget(context.Background(), rule)
+	if result.Success {
+		t.Fatal("跟随重定向的请求不应被视为成功")
+	}
+	if result.StatusCode != http.StatusFound {
+		t.Fatalf("状态码 = %d，期望 302（未跟随）", result.StatusCode)
+	}
+}
+
+func TestAppriseDeliveryPayload(t *testing.T) {
+	var captured []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	f := newFixture(t)
+	rule := f.createRule(t, store.RuleInput{
+		Name: "to-apprise", Enabled: true, SourcePattern: "alerts", MinPriority: 1,
+		ActionType: "apprise", WebhookURL: server.URL,
+	})
+	result := f.engine.TestTarget(context.Background(), rule)
+	if !result.Success {
+		t.Fatalf("Apprise 投递应成功: %+v", result)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(captured, &payload); err != nil {
+		t.Fatalf("解析负载失败: %v", err)
+	}
+	if payload["title"] != "传言规则测试" || payload["body"] != "这是一条来自传言的规则测试消息" || payload["type"] != "info" {
+		t.Fatalf("Apprise 负载异常: %+v", payload)
+	}
+}
+
+func TestAppriseNotifyTypeMapping(t *testing.T) {
+	cases := map[int]string{1: "info", 3: "info", 4: "warning", 5: "failure"}
+	for priority, want := range cases {
+		if got := appriseNotifyType(priority); got != want {
+			t.Fatalf("priority %d → %s，期望 %s", priority, got, want)
+		}
 	}
 }

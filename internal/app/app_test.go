@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -45,5 +47,38 @@ func TestRunShutsDownOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("上下文取消后未在限定时间内退出")
+	}
+}
+
+func TestDetectLegacyDataDir(t *testing.T) {
+	root := t.TempDir()
+	current := filepath.Join(root, "app")
+	legacy := filepath.Join(root, "data")
+	if err := os.MkdirAll(current, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkLegacyDataDir(current); err != nil {
+		t.Fatalf("非容器默认路径不应触发检测: %v", err)
+	}
+	if _, found := detectLegacyDataDir(current, []string{legacy}); found {
+		t.Fatal("两侧都为空时不应报告旧目录")
+	}
+
+	if err := os.WriteFile(filepath.Join(legacy, "chuanyan.db"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	found, ok := detectLegacyDataDir(current, []string{legacy})
+	if !ok || found != legacy {
+		t.Fatalf("应检测到旧目录，得到 %q %v", found, ok)
+	}
+
+	if err := os.WriteFile(filepath.Join(current, "chuanyan.db"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := detectLegacyDataDir(current, []string{legacy}); found {
+		t.Fatal("当前目录已有数据库时不应报告旧目录")
 	}
 }

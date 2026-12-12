@@ -18,7 +18,7 @@ func TestCleanupStatsPersistAcrossReopen(t *testing.T) {
 	if stats, err := st.LastCleanup(ctx); err != nil || stats != nil {
 		t.Fatalf("初始清理统计 = %+v, err = %v", stats, err)
 	}
-	if err := st.RecordCleanup(ctx, CleanupStats{At: 42, Projections: 3, ControlEvents: 2, Attachments: 1}); err != nil {
+	if err := st.RecordCleanup(ctx, CleanupStats{At: 42, Projections: 3, Events: 2, Attachments: 1}); err != nil {
 		t.Fatalf("写入清理统计失败: %v", err)
 	}
 	if err := st.Close(); err != nil {
@@ -34,7 +34,7 @@ func TestCleanupStatsPersistAcrossReopen(t *testing.T) {
 		t.Fatalf("读取清理统计失败: %v", err)
 	}
 	if stats == nil || stats.At != 42 || stats.Projections != 3 ||
-		stats.ControlEvents != 2 || stats.Attachments != 1 {
+		stats.Events != 2 || stats.Attachments != 1 {
 		t.Fatalf("清理统计未持久化: %+v", stats)
 	}
 }
