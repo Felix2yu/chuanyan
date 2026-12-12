@@ -15,7 +15,7 @@ import (
 
 func publishWithActions(t *testing.T, handler http.Handler, actions string) string {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodPost, "/alerts", strings.NewReader("hello"))
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"topic":"alerts","message":"hello"}`))
 	request.Header.Set("Authorization", "Bearer "+testAdminToken)
 	request.Header.Set("X-Actions", actions)
 	recorder := httptest.NewRecorder()

@@ -3,8 +3,7 @@
 #   1. 临时端口 + 临时数据目录启动传言，创建仅限测试主题的令牌；
 #   2. 仓库外临时 venv 安装固定版本 Apprise，用 ntfy:// 与 ntfys:// 发送文本、
 #      Markdown、优先级、标签、点击/图标和附件；
-#   3. 用官方 ntfy Go 客户端做发布、JSON 订阅与 since 恢复；
-#   4. 用真实 SSE 客户端校验订阅回放。
+#   3. 用管理 API 断言消息字段、附件哈希与主题落库结果。
 # 不读取、不打印用户真实配置；所有令牌都是本次运行临时生成。
 set -euo pipefail
 
@@ -178,17 +177,11 @@ kill "$PROXY_PID" 2>/dev/null || true
 wait "$PROXY_PID" 2>/dev/null || true
 PROXY_PID=""
 
-log "校验消息字段、附件 SHA-256、JSON/SSE 订阅与 since 恢复"
+log "通过管理 API 校验消息字段与附件 SHA-256"
 "$VENV/bin/python" "$INTEROP_DIR/verify.py" \
   --base-url "$BASE_URL" \
   --admin-token "$ADMIN_TOKEN" \
-  --token "$TOKEN" \
   --manifest "$WORK_DIR/apprise-http.json" \
-  --manifest "$WORK_DIR/apprise-tls.json" \
-  --subscription-topic "t12-apprise"
+  --manifest "$WORK_DIR/apprise-tls.json"
 
-log "用官方 ntfy Go 客户端验证发布、JSON 订阅与 since 恢复"
-(cd "$INTEROP_DIR" && go build -trimpath -o "$WORK_DIR/ntfygo" ./ntfygo)
-"$WORK_DIR/ntfygo" -base "$BASE_URL" -token "$TOKEN" -topic "t12-go"
-
-printf '\nT12 互操作验证通过：Apprise %s、官方 ntfy Go 客户端、ntfy/ntfys 与 JSON/SSE 订阅\n' "$APPRISE_VERSION"
+printf '\nT12 互操作验证通过：Apprise %s 经 ntfy/ntfys 投递，消息与附件均已落库\n' "$APPRISE_VERSION"

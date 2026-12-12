@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	// MaxTitleBytes 是标题的最大字节数，与 ntfy 一致。
+	// MaxTitleBytes 是标题的最大字节数上限。
 	MaxTitleBytes = 1024
-	// MaxTagsBytes 是所有标签合计的最大字节数，与 ntfy 一致。
+	// MaxTagsBytes 是所有标签合计的最大字节数上限。
 	MaxTagsBytes = 512
 	// MaxActions 是单条消息允许的动作数量上限。
 	MaxActions = 3
@@ -144,7 +144,7 @@ func ValidateTitle(title string) error {
 	return nil
 }
 
-// ParseBool 解析 ntfy 的布尔取值；无法识别的值按 false 处理。
+// ParseBool 解析常见布尔取值；无法识别的值按 false 处理。
 func ParseBool(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1", "yes", "true":
@@ -154,7 +154,7 @@ func ParseBool(value string) bool {
 	}
 }
 
-// ParseActions 解析 JSON 数组或 ntfy 简单格式的动作串。
+// ParseActions 解析 JSON 数组或简短动作串。
 func ParseActions(value string) ([]*Action, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {

@@ -242,7 +242,7 @@ export function InboxPage() {
           <p>
             {currentTopic
               ? `正在查看 #${currentTopic.name}，共 ${formatNumber(currentTopic.message_count)} 条消息。`
-              : "所有应用经由 ntfy 协议汇入这里的同一股信号。"}
+              : "所有应用经由 Apprise 的 ntfy 地址汇入这里的同一股信号。"}
           </p>
         </div>
         <div className="inbox-head-side">
@@ -499,7 +499,7 @@ export function InboxPage() {
                   <span className="mono eyebrow">WAITING FOR THE FIRST SIGNAL</span>
                   <h2>还没有第一条传言</h2>
                   <p>
-                    从任意支持 ntfy 的应用发布一条消息，它会立刻出现在这里；也可以先发一条测试消息验证接入。
+                    从任意配置了 Apprise ntfys:// 地址的应用发送消息，它会立刻出现在这里；也可以先发一条测试消息验证接入。
                   </p>
                   <button type="button" className="btn btn-primary" onClick={() => setTestOpen(true)}>
                     <SendIcon size={16} />

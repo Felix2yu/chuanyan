@@ -1,6 +1,6 @@
 # 传言 Chuanyan
 
-单用户个人通知与消息桥梁：兼容 ntfy 的发布/订阅协议，内置 Web 管理界面、保留清理与 Webhook/主题转发。单个 Go 二进制内嵌前端与 SQLite，无外部数据库依赖。
+单用户个人通知与消息桥梁：提供 Apprise 可识别的 `ntfy://` / `ntfys://` 投递入口，内置 Web 管理界面、保留清理与 Webhook/主题转发。单个 Go 二进制内嵌前端与 SQLite，无外部数据库依赖。
 
 ## 本地构建与运行
 
@@ -119,4 +119,4 @@ go test -race ./...
 make build
 ```
 
-端到端互操作验证（Apprise 1.9.6 + 官方 ntfy Go 客户端）见 `make interop`。
+端到端验证（Apprise 1.9.6 经 `ntfy://` / `ntfys://` 投递）见 `make interop`。

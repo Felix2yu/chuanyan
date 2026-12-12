@@ -97,7 +97,7 @@ export function isMarkdownType(type: string | undefined): boolean {
   return type.toLowerCase().includes("markdown") || type.toLowerCase().includes("text/x-markdown");
 }
 
-/** ntfy 标签语义：emoji 短代码转成图形，其余标签按原文展示。 */
+/** 标签语义：emoji 短代码转成图形，其余标签按原文展示。 */
 export function emojiList(tags?: string[]): string[] {
   return (tags ?? []).map((tag) => emojiMap[tag]).filter((value): value is string => Boolean(value));
 }

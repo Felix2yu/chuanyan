@@ -96,38 +96,38 @@ export interface PublishTestInput {
   markdown?: boolean;
 }
 
-interface NtfyErrorBody {
+interface IngressErrorBody {
   error?: string;
-  code?: number;
 }
 
 /**
- * 测试发送直接复用 ntfy 兼容的 JSON 发布端点，保证与真实客户端走同一条路径。
+ * 测试发送走 Apprise 实际使用的投递入口，参数通过同名的 X- 头传递。
  * 该端点不在 /api/v1 下，因此单独处理错误形状。
  */
 export async function publishTestMessage(input: PublishTestInput): Promise<void> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (input.priority) headers["X-Priority"] = String(input.priority);
+  if (input.tags.length) headers["X-Tags"] = input.tags.join(",");
+  if (input.markdown) headers["X-Markdown"] = "yes";
   let response: Response;
   try {
     response = await fetch("/", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       credentials: "same-origin",
       body: JSON.stringify({
         topic: input.topic,
         title: input.title || undefined,
         message: input.message,
-        priority: input.priority,
-        tags: input.tags.length ? input.tags : undefined,
-        markdown: input.markdown || undefined,
       }),
     });
   } catch {
     throw new ApiError("无法连接传言服务，请检查服务是否在运行", 0, "network_error");
   }
   if (response.ok) return;
-  let payload: NtfyErrorBody | null = null;
+  let payload: IngressErrorBody | null = null;
   try {
-    payload = (await response.json()) as NtfyErrorBody;
+    payload = (await response.json()) as IngressErrorBody;
   } catch {
     payload = null;
   }
@@ -137,6 +137,6 @@ export async function publishTestMessage(input: PublishTestInput): Promise<void>
   throw new ApiError(
     payload?.error || "测试消息发送失败",
     response.status,
-    payload?.code ? String(payload.code) : "request_failed",
+    "request_failed",
   );
 }

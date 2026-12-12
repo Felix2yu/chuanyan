@@ -1,7 +1,7 @@
-// Package model 定义与 ntfy 线协议一致的领域类型、字段解析与校验，不依赖 HTTP。
+// Package model 定义传言内部的消息领域类型、字段解析与校验，不依赖 HTTP。
 package model
 
-// 事件类型，与 ntfy 线协议保持一致。
+// 事件类型用于区分普通消息与管理端控制事件。
 const (
 	// EventMessage 表示一条普通消息。
 	EventMessage = "message"
@@ -14,7 +14,7 @@ const (
 // ContentTypeMarkdown 是 Markdown 正文的内容类型。
 const ContentTypeMarkdown = "text/markdown"
 
-// Attachment 是消息附件的线协议表示。
+// Attachment 是消息附件的内部表示。
 type Attachment struct {
 	Name    string `json:"name"`
 	Type    string `json:"type,omitempty"`
@@ -23,7 +23,7 @@ type Attachment struct {
 	URL     string `json:"url"`
 }
 
-// Action 是消息上的可执行动作按钮，字段与 ntfy 一致。
+// Action 是消息上的可执行动作按钮。
 type Action struct {
 	ID      string            `json:"id"`
 	Action  string            `json:"action"`
@@ -38,7 +38,7 @@ type Action struct {
 	Value   string            `json:"value,omitempty"`
 }
 
-// Message 是发布响应与订阅输出共用的线协议消息。
+// Message 是存储、管理 API 与实时事件共用的消息投影。
 type Message struct {
 	ID          string      `json:"id"`
 	SequenceID  string      `json:"sequence_id,omitempty"`

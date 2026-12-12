@@ -134,7 +134,7 @@ func inspectRepo(dir string) []string {
 	return out
 }
 
-// slug 把目录名压成 ntfy 兼容的 ASCII 主题段；非 ASCII 名称回退为 app。
+// slug 把目录名压成合法的 ASCII 主题段；非 ASCII 名称回退为 app。
 func slug(s string) string {
 	s = strings.TrimSpace(strings.ToLower(s))
 	var b strings.Builder

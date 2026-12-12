@@ -77,7 +77,7 @@ export function TestMessageDialog({
       open={open}
       eyebrow="TEST PUBLISH"
       title="发送一条测试消息"
-      description="走与真实客户端一致的 ntfy 兼容发布路径，可用来验证接入与动作配置。"
+      description="走与 Apprise 一致的投递路径，可用来验证接入与动作配置。"
       onClose={busy ? () => {} : onClose}
       footer={
         <>

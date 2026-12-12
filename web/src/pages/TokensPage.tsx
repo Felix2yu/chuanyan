@@ -16,13 +16,12 @@ const permissionOptions = [
   { value: "manage", label: "管理", hint: "调用管理 API" },
 ];
 
-type SampleKind = "curl" | "apprise" | "json" | "sse";
+type SampleKind = "curl" | "apprise" | "json";
 
 const sampleTabs: Array<{ value: SampleKind; label: string; hint: string }> = [
-  { value: "curl", label: "curl 发布", hint: "最常见的一条命令" },
+  { value: "curl", label: "curl 投递", hint: "最常见的一条命令" },
   { value: "apprise", label: "Apprise", hint: "通知聚合工具" },
   { value: "json", label: "JSON 请求体", hint: "接入自己的脚本" },
-  { value: "sse", label: "SSE 订阅", hint: "持续接收消息" },
 ];
 
 async function copyText(value: string): Promise<boolean> {
@@ -56,8 +55,6 @@ function buildSamples(token: string, topic: string): Record<SampleKind, string> 
       topic,
       title: "来自传言的测试",
       message: "如果看到这条消息，说明令牌与主题配置可用。",
-      priority: 3,
-      tags: ["chuanyan"],
     },
     null,
     2,
@@ -67,6 +64,8 @@ function buildSamples(token: string, topic: string): Record<SampleKind, string> 
       `curl -X POST '${base}/' \\`,
       `  -H 'Authorization: Bearer ${token}' \\`,
       `  -H 'Content-Type: application/json' \\`,
+      `  -H 'X-Priority: high' \\`,
+      `  -H 'X-Tags: chuanyan' \\`,
       `  -d '${jsonBody.replace(/\n/g, "")}'`,
     ].join("\n"),
     apprise: [
@@ -74,14 +73,7 @@ function buildSamples(token: string, topic: string): Record<SampleKind, string> 
       `  -b "如果看到这条消息，说明令牌与主题配置可用。" \\`,
       `  "${appriseScheme}://${token}@${host}/${topic}"`,
     ].join("\n"),
-    json: `POST ${base}/  ·  Authorization: Bearer ${token}\n\n${jsonBody}`,
-    sse: [
-      `curl -N \\`,
-      `  -H 'Authorization: Bearer ${token}' \\`,
-      `  '${base}/${topic}/sse'`,
-      ``,
-      `# 只取一次历史消息：追加 ?poll=1&since=all`,
-    ].join("\n"),
+    json: `POST ${base}/  ·  Authorization: Bearer ${token}\nX-Priority: high  ·  X-Tags: chuanyan\n\n${jsonBody}`,
   };
 }
 

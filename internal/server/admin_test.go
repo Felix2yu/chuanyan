@@ -10,10 +10,21 @@ import (
 	"github.com/Felix2yu/chuanyan/internal/model"
 )
 
-// publishMessage 通过 ntfy 发布接口写入一条测试消息。
+// publishMessage 通过 Apprise 使用的 JSON 投递入口写入一条测试消息。
 func publishMessage(t *testing.T, handler http.Handler, token, topic string, headers map[string]string, body string) model.Message {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodPost, "/"+topic, strings.NewReader(body))
+	payload := map[string]any{"topic": topic, "message": body}
+	if title := headers["X-Title"]; title != "" {
+		payload["title"] = title
+	}
+	if attach := headers["X-Attach"]; attach != "" {
+		payload["attach"] = attach
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("编码发布请求失败: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(encoded)))
 	request.Header.Set("Authorization", "Bearer "+token)
 	for key, value := range headers {
 		request.Header.Set(key, value)
@@ -23,11 +34,14 @@ func publishMessage(t *testing.T, handler http.Handler, token, topic string, hea
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("发布消息状态码 = %d，响应 %s", recorder.Code, recorder.Body.String())
 	}
-	var message model.Message
-	if err := json.Unmarshal(recorder.Body.Bytes(), &message); err != nil {
+	var published struct {
+		OK string `json:"ok"`
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &published); err != nil {
 		t.Fatalf("解析发布响应失败: %v", err)
 	}
-	return message
+	return model.Message{ID: published.ID, Topic: topic, Title: headers["X-Title"], Message: body}
 }
 
 func decodeData(t *testing.T, recorder *httptest.ResponseRecorder, env envelope, target any) {

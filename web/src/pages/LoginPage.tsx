@@ -85,7 +85,7 @@ export function LoginPage() {
             收进同一条信号。
           </h1>
           <p>
-            ntfy 与 Apprise 负责送达，传言负责留下现场。发布、筛选、转发和追踪，
+            Apprise 负责送达，传言负责留下现场。发布、筛选、转发和追踪，
             都在这一处安静的个人信号台完成。
           </p>
         </div>
@@ -95,7 +95,7 @@ export function LoginPage() {
             <span className="mono">01</span>
             <div>
               <h3>任意应用发布</h3>
-              <p>沿用 ntfy 协议，不改造现有通知链路。</p>
+              <p>沿用 Apprise 的 ntfys:// 地址，不改造现有通知链路。</p>
             </div>
           </li>
           <li>

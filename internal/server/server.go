@@ -17,8 +17,8 @@ import (
 	"github.com/Felix2yu/chuanyan/internal/auth"
 	"github.com/Felix2yu/chuanyan/internal/bridge"
 	"github.com/Felix2yu/chuanyan/internal/config"
+	"github.com/Felix2yu/chuanyan/internal/ingress"
 	"github.com/Felix2yu/chuanyan/internal/message"
-	"github.com/Felix2yu/chuanyan/internal/ntfy"
 	"github.com/Felix2yu/chuanyan/internal/secret"
 	"github.com/Felix2yu/chuanyan/internal/static"
 	"github.com/Felix2yu/chuanyan/internal/store"
@@ -129,12 +129,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/rules/{id}/test-target", s.authed("", true, s.handleTestRuleTarget))
 	mux.HandleFunc("GET /api/v1/deliveries", s.authed("", true, s.handleListDeliveries))
 	mux.HandleFunc("POST /api/v1/deliveries/{id}/retry", s.authed("", true, s.handleRetryDelivery))
-	ntfyHandler := ntfy.New(s.message, s.auth, s.store, s.attachments, s.hub,
+	ingressHandler := ingress.New(s.message, s.auth, s.store, s.attachments,
 		s.cfg.MaxMessageBytes, s.cfg.MaxAttachmentBytes, s.cfg.MaxTotalAttachmentBytes, s.logger)
-	ntfyHandler.Register(mux)
-	files := ntfyHandler.FileHandler()
+	ingressHandler.Register(mux)
+	files := ingressHandler.FileHandler()
 	mux.Handle("/", static.Handler())
-	// 健康检查与附件下载在 mux 之外处理：它们与 ntfy 主题路由的路径模式重叠。
+	// 健康检查与附件下载在 mux 之外处理：它们与投递路由的路径模式重叠。
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/healthz":

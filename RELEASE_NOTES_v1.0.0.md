@@ -2,14 +2,14 @@
 
 - **发布日期**：2026-12-12
 - **版本**：v1.0.0
-- **定位**：个人单用户通知与消息桥梁，ntfy / Apprise 兼容，单二进制 + SQLite
+- **定位**：个人单用户通知与消息桥梁，支持 Apprise 的 `ntfy://` / `ntfys://` 投递地址，单二进制 + SQLite
 - **状态**：v1 全部计划任务（T1–T13）完成并通过验收
 
 ## 概览
 
-传言把分散在各应用、脚本和自托管服务里的提醒，汇聚到同一个个人信号台：继续用 ntfy 协议或 Apprise 发送，传言负责持久化、实时接收、统一查看、保留清理，以及按规则转发到 Webhook 或其他主题。
+传言把分散在各应用、脚本和自托管服务里的提醒，汇聚到同一个个人信号台：在第三方应用中沿用 Apprise 的 `ntfy://` / `ntfys://` 地址即可投递，传言负责持久化、实时接收、统一查看、保留清理，以及按规则转发到 Webhook 或其他主题。
 
-v1.0.0 是首个正式版本，包含完整的发布/订阅兼容面、管理 API、React 前端、规则投递、安全加固、容器化与运维收口。
+v1.0.0 是首个正式版本，包含 Apprise 投递入口、管理 API、React 前端、规则投递、安全加固、容器化与运维收口。
 
 ## 版本亮点
 
@@ -22,13 +22,13 @@ v1.0.0 是首个正式版本，包含完整的发布/订阅兼容面、管理 AP
 
 ## 功能说明
 
-### 发布与订阅
+### 投递入口
 
-- 发布：`POST/PUT /<topic>`、`POST /` JSON、`GET /<topic>/publish|send|trigger`，支持 header / query / JSON 字段与短别名。
-- 字段：`topic`、`title`、`message`、`priority`、`tags`、`click`、`icon`、`actions`、`attach`、`filename`、`markdown`、`content_type`、`cache`、`sequence_id`。
-- 更新与状态：sequence 更新、删除、已读、清空；`cache=no` 只做实时投递，不落库。
-- 订阅：JSON Lines、SSE、raw、WebSocket；多主题、`poll=1`、`since=all|latest|none|时长|Unix|消息 ID`、`Last-Event-ID`；慢消费者自动断开并可回放恢复。
-- 附件：原始字节上传、原子落盘、SHA-256 记录、认证下载、Range、图片内联预览；远程 `Attach` 仅保存 URL。
+- 无附件投递：`POST /` JSON，字段为 `topic`、`title`、`message`；远程附件使用 `attach`、`filename`。
+- 附件投递：`POST /<topic>?filename=...`，请求体为附件原始字节，标题与正文通过 query 传递。
+- 投递头：`X-Priority`、`X-Tags`、`X-Click`、`X-Icon`、`X-Markdown`、`X-Actions`，与 Apprise 的 ntfy 插件一致。
+- 认证：`Authorization: Bearer` 或 Basic（凭据位于 URL 用户名/密码位），按令牌权限与主题模式授权。
+- 附件：原子落盘、SHA-256 记录、认证下载、Range、图片内联预览；远程附件仅保存 URL。
 
 ### 消息中心
 
@@ -68,20 +68,20 @@ v1.0.0 是首个正式版本，包含完整的发布/订阅兼容面、管理 AP
 
 ## 兼容范围
 
-### 已兼容
+### 已支持
 
 - Apprise 1.9.6 的 `ntfy://` 与 `ntfys://`：文本、Markdown、优先级、标签、点击、图标、本地附件、远程附件。
-- 官方 ntfy Go 客户端 `heckel.io/ntfy/v2`：发布、JSON 轮询 / 订阅、实时消息、`since` 恢复。
-- ntfy 核心事件与字段：`open`、`message`、`keepalive`、`message_clear`、`message_delete`，Unix 秒时间戳。
+- 投递地址中的 Bearer / Basic 凭据，以及 Web 同源会话。
+- 管理端实时事件、消息分页查询与附件下载。
 
-真实互操作验证覆盖 Apprise 5 类消息 40 项断言、官方 Go 客户端 6 项断言，以及独立 SSE 客户端的 `since=all`、`since=消息 ID`、`since=Unix` 回放。
+真实互操作验证使用 Apprise 1.9.6 经 `ntfy://` / `ntfys://` 投递，并通过管理 API 断言消息字段与附件 SHA-256。
 
 ### v1 明确不支持
 
 - 账号注册、多用户、组织、套餐与计费。
 - 定时发送、模板渲染、邮件 / 短信 / 电话 / Firebase / APNs / Web Push / UnifiedPush。
 - Matrix、S3、Postgres、集群与多节点同步。
-- ntfy 全量订阅过滤器与公共实例限额策略；已知但不支持的发布参数会返回明确的 4xx，而非静默成功。
+- 官方 ntfy 服务的订阅/回放协议与公共实例限额策略；投递入口只接受 Apprise 实际发出的请求形状，未知参数会被忽略。
 - `?token=` 与 `X-Chuanyan-Token` 认证方式：客户端统一使用 `Authorization: Bearer` 或 Basic（Apprise 走 Basic），Web 侧使用同源会话 Cookie。
 
 ## 安全说明
@@ -99,7 +99,7 @@ v1.0.0 是首个正式版本，包含完整的发布/订阅兼容面、管理 AP
 - 10,000 条消息、5 个主题：概览、主题统计、关键词搜索、游标分页与未读统计结果正确；常规列表接口本机平均 **0.4–10ms**，低于 200ms 目标。
 - 游标分页完整遍历 10,000 条消息，无重复、无遗漏。
 - 20 个并发写入者发布 500 条消息，同时以 1 秒周期清理过期数据：零失败、零 `database is locked`、消息无丢失。
-- 重复订阅 / 关闭后 Hub 订阅者数量回到基线；慢消费者被安全断开；`go test -race ./...` 全量通过。
+- 管理端事件订阅重复关闭后 Hub 订阅者数量回到基线；慢消费者被安全断开；`go test -race ./...` 全量通过。
 
 ## 安装与升级
 
@@ -152,8 +152,8 @@ attachments/                本地附件文件
 | 验收项 | 结果 |
 |---|---|
 | AC-1 Apprise 零改造文本与附件 | 通过，真实 Apprise 1.9.6 互操作 |
-| AC-2 ntfy 发布面与错误行为 | 通过，表驱动测试覆盖 |
-| AC-3 轮询、回放与四种实时协议 | 通过，含断线与回放去重 |
+| AC-2 Apprise 投递参数与错误行为 | 通过，表驱动测试覆盖 |
+| AC-3 管理端实时事件与分页查询 | 通过，含断线重连 |
 | AC-4 消息中心查看与管理 | 通过，API 与浏览器断言 |
 | AC-5 永久保留与可配置清理 | 通过，含边界时间与附件回收 |
 | AC-6 单用户认证、授权与撤销 | 通过，认证矩阵与 Cookie 属性 |
@@ -168,8 +168,8 @@ attachments/                本地附件文件
 
 - 仅支持单用户与单进程部署，不提供集群、多节点同步或应用内 TLS；需要外部访问时请置于 TLS 反向代理之后。
 - 附件总配额采用写入前后校验，极端并发上传可能短暂超出配额，随后由清理与拒绝策略收敛。
-- `since=all` 单次回放上限为 1024 条，更多历史请使用分页查询或按时间回放。
-- v1 不承诺 ntfy 全量过滤器、所有 action 类型及公共实例限额行为。
+- 不提供官方 ntfy 订阅端点；历史消息请使用管理端分页查询。
+- v1 不承接官方 ntfy 的过滤器与公共实例限额行为。
 
 ## 验证命令
 

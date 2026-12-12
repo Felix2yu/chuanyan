@@ -62,7 +62,7 @@ func TestAdminEventsStreamNotifiesDataChanges(t *testing.T) {
 		t.Fatalf("首帧 = %q，期望 event: open", line)
 	}
 
-	publish := httptest.NewRequest(http.MethodPost, "/alerts", strings.NewReader("由管理端触发"))
+	publish := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"topic":"alerts","message":"由管理端触发"}`))
 	publish.Header.Set("Authorization", "Bearer "+testAdminToken)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, publish)
