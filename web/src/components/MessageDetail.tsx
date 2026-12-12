@@ -42,6 +42,14 @@ function isTextualAttachment(type: string | undefined): boolean {
   return media.startsWith("text/") || media === "application/json" || media === "application/xml";
 }
 
+function prettyJSON(value: string): string {
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2);
+  } catch {
+    return value;
+  }
+}
+
 function safeExternal(url: string | undefined): string | null {
   if (!url) return null;
   try {
@@ -352,6 +360,12 @@ export function MessageDetail({
                 {formatRelative(detail.time)} · {formatAbsolute(detail.time)}
               </span>
               <span className="meta-inline">{detail.read ? "已读" : "未读"}</span>
+              {detail.kind && detail.kind !== "event" && (
+                <span className="chip mono">{detail.kind.toUpperCase()}</span>
+              )}
+              {detail.correlation_id && (
+                <span className="meta-inline mono">corr {detail.correlation_id}</span>
+              )}
               {detail.origin && <span className="meta-inline">来源 {detail.origin.name}</span>}
             </div>
 
@@ -366,7 +380,9 @@ export function MessageDetail({
             )}
 
             <div className="detail-content">
-              {isMarkdownType(detail.content_type) ? (
+              {detail.content_type === "application/json" && detail.message ? (
+                <pre className="attachment-preview">{prettyJSON(detail.message)}</pre>
+              ) : isMarkdownType(detail.content_type) ? (
                 <Markdown>{detail.message}</Markdown>
               ) : detail.message ? (
                 <p className="detail-text">{detail.message}</p>

@@ -80,6 +80,16 @@ func (i *Identity) CanTopic(topic string) bool {
 	return false
 }
 
+// TopicMatches 判断主题是否落在任一模式内，供注册表等无身份场景使用。
+func TopicMatches(patterns []string, topic string) bool {
+	for _, pattern := range patterns {
+		if matchTopic(pattern, topic) {
+			return true
+		}
+	}
+	return false
+}
+
 // Service 提供认证与令牌管理。
 type Service struct {
 	store   *store.Store

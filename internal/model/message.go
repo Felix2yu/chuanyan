@@ -14,6 +14,26 @@ const (
 // ContentTypeMarkdown 是 Markdown 正文的内容类型。
 const ContentTypeMarkdown = "text/markdown"
 
+// ContentTypeJSON 是结构化载荷的内容类型。
+const ContentTypeJSON = "application/json"
+
+// 消息类别：事件通知、键值状态、命令与回执。
+const (
+	KindEvent   = "event"
+	KindState   = "state"
+	KindCommand = "command"
+	KindResult  = "result"
+)
+
+// ValidKind 判断消息类别是否受支持。
+func ValidKind(kind string) bool {
+	switch kind {
+	case KindEvent, KindState, KindCommand, KindResult:
+		return true
+	}
+	return false
+}
+
 // Attachment 是消息附件的内部表示。
 type Attachment struct {
 	Name    string `json:"name"`
@@ -40,21 +60,25 @@ type Action struct {
 
 // Message 是存储、管理 API 与实时事件共用的消息投影。
 type Message struct {
-	ID          string      `json:"id"`
-	SequenceID  string      `json:"sequence_id,omitempty"`
-	Time        int64       `json:"time"`
-	Expires     int64       `json:"expires,omitempty"`
-	Event       string      `json:"event"`
-	Topic       string      `json:"topic"`
-	Title       string      `json:"title,omitempty"`
-	Message     string      `json:"message,omitempty"`
-	Priority    int         `json:"priority,omitempty"`
-	Tags        []string    `json:"tags,omitempty"`
-	Click       string      `json:"click,omitempty"`
-	Icon        string      `json:"icon,omitempty"`
-	Actions     []*Action   `json:"actions,omitempty"`
-	Attachment  *Attachment `json:"attachment,omitempty"`
-	ContentType string      `json:"content_type,omitempty"`
+	ID string `json:"id"`
+	// Seq 是内部自增序号，仅用于中枢订阅续传与消费滞后统计。
+	Seq           int64       `json:"seq,omitempty"`
+	SequenceID    string      `json:"sequence_id,omitempty"`
+	Time          int64       `json:"time"`
+	Expires       int64       `json:"expires,omitempty"`
+	Event         string      `json:"event"`
+	Topic         string      `json:"topic"`
+	Title         string      `json:"title,omitempty"`
+	Message       string      `json:"message,omitempty"`
+	Priority      int         `json:"priority,omitempty"`
+	Tags          []string    `json:"tags,omitempty"`
+	Click         string      `json:"click,omitempty"`
+	Icon          string      `json:"icon,omitempty"`
+	Actions       []*Action   `json:"actions,omitempty"`
+	Attachment    *Attachment `json:"attachment,omitempty"`
+	ContentType   string      `json:"content_type,omitempty"`
+	Kind          string      `json:"kind,omitempty"`
+	CorrelationID string      `json:"correlation_id,omitempty"`
 }
 
 // ForJSON 返回线协议副本：sequence_id 与 id 相同时省略该字段。

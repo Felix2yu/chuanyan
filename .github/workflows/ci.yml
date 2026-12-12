@@ -41,6 +41,29 @@ jobs:
       codecov-flag-go: backend
       codecov-flag-web: frontend
 
+  # 中枢契约：用同一份源码构建传言，跑 apprise-go 的 hub 集成测试。
+  # fork 是公开仓库，跨仓检出不需要额外凭据。
+  hub-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Felix2yu/apprise
+          path: apprise
+          ref: main
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            apprise/go.sum
+      - name: Run hub contract test
+        env:
+          APPRISE_GO_DIR: ${{ github.workspace }}/apprise
+        run: ./scripts/hub-e2e.sh
+
   image:
     needs: test
     permissions:

@@ -66,7 +66,7 @@ X-Priority: default
 | `X-Tags` | 有标签 | 逗号分隔，总量限长 | `params.go:118-121` |
 | `X-Actions` | 有动作 | JSON 数组或 ntfy 简单格式，最多 3 个 | `params.go:122-125`、`internal/model/parse.go:158-181` |
 | `X-Click` | 有 `click` | 保存 URL，必须 http(s) | `params.go:129` |
-| `X-Icon` | 客户端默认不发送（`includeImage=false`，可用 `?image=yes` 打开） | 服务端仍接受：保存 URL，必须 http(s)；界面不渲染 | `params.go:130` |
+| `X-Icon` | **不再发送**（chuanyan 客户端已移除 `image`/`avatar_url`） | 为兼容其它客户端仍接受：保存 URL，必须 http(s)；界面不渲染 | `params.go:130` |
 | `X-Markdown` | 正文格式为 markdown | 布尔；落库为 `content_type: text/markdown`（管理 API 暴露的是 `content_type`，没有 `markdown` 布尔字段） | `params.go:131`、`params.go:260-265` |
 | `X-Delay` | 有 `delay` | **显式拒绝**：返回 `400 invalid request: delay is not supported` | 客户端在构造目标时就会报错，不会发出请求 |
 | `X-Email` | 有 `email` | **显式拒绝**：返回 `400 invalid request: email is not supported` | 同上 |
@@ -88,6 +88,11 @@ JSON 字段与同名请求头等价；**二者同时出现时请求头优先**�
 | `actions` | 读取 | ntfy 动作数组或简单格式字符串，最多 3 个 |
 | `markdown` | 读取 | 布尔；落库为 `content_type: text/markdown` |
 | `delay` / `email` | **显式拒绝 400** | 服务端不支持；错误文案同请求头 |
+| `kind` | 读取 | `event`（默认）/`state`/`command`/`result` |
+| `key` | 读取 | `state` 的状态槽位；同一主题+key 后写覆盖前写 |
+| `payload` | 读取 | 任意 JSON；与 `message` 互斥，落库为 `content_type: application/json` |
+| `correlation_id` | 读取 | 命令/回执关联 ID（≤128 字节） |
+| `idempotency_key` | 读取 | 幂等键；同名请求头 `Idempotency-Key` 优先，重放返回原消息 |
 | 其它未知字段 | **显式拒绝 400** | 解码开启 `DisallowUnknownFields` |
 | 多行 JSON | **逐条发布** | 一行一条消息，可各自带 `topic` |
 
@@ -177,7 +182,7 @@ JSON 字段与同名请求头等价；**二者同时出现时请求头优先**�
 | 无 `tk_` 前缀自动探测 | `chuanyan://tk_xxx@host/topic` 走 Basic 而非 Bearer | 文档推荐 `?token=`；客户端可选对齐 |
 | 多主题 | `chuanyan://host/a/b` 逐主题各发一次；附件按「主题 × 文件」发送 | 已修复（阶段 1） |
 | 无主题 / cloud 模式 | 已取消：无主题直接报错，`mode=cloud` 报错 | 已修复（决策 4A） |
-| 默认 `X-Icon` | 客户端默认关闭，不再存外部图标 URL | 已修复（决策 5A） |
+| `X-Icon` | 已从 chuanyan 客户端移除，不再发送外链图标 | 已清理（P2） |
 | `X-Click` 不做二次编码 | 非 ASCII URL 原样发送（Python 会二次编码） | 无需处理 |
 | 无客户端重试 | 不产生客户端侧重复投递 | 无需处理 |
 | 响应体 | 非 2xx 时附带不超过 256 字节的体片段 | 已修复（阶段 1） |
@@ -220,3 +225,83 @@ JSON 字段与同名请求头等价；**二者同时出现时请求头优先**�
 | 4 | `chuanyan://` cloud 与无主题 | 取消 cloud：无主题报错，`mode=cloud` 报错 | 客户端 `chuanyan.go`、schema 移除 `mode` |
 | 5 | 消息 `icon` | 不渲染；客户端默认不发送 `X-Icon` | 客户端 `includeImage` 默认 false、schema `image` 默认 false |
 | 6 | `manage` 权限 | 移除：只保留 `publish` / `subscribe` | `internal/auth`、令牌页选项、README/发布说明 |
+
+---
+
+## 10. 中枢面（应用间消息与状态）
+
+Apprise 投递入口是「通知边」；应用之间传递消息与状态使用独立的 `/api/v1/hub` 接口。两者共用同一套令牌与主题，但语义不同：中枢面不回放文本通知给终端用户，而是给应用消费。
+
+### 10.1 认证
+
+- 应用令牌：`publish` 用于发布，`subscribe` 用于读取/订阅，主题必须匹配令牌模式。
+- 管理员令牌/会话同样可用。
+- 只接受 `Authorization: Bearer` 或 Basic；响应带 `X-Chuanyan-Protocol: 1`。
+
+### 10.2 发布
+
+```http
+POST /api/v1/hub/topics/{topic}/messages
+Authorization: Bearer tk_xxx
+Idempotency-Key: req-42
+Content-Type: application/json
+
+{"kind":"state","key":"battery","payload":{"pct":80}}
+```
+
+字段：
+
+| 字段 | 说明 |
+|---|---|
+| `kind` | `event`（默认）/`state`/`command`/`result` |
+| `key` | `state` 必填；状态槽位，同一主题+key 后写覆盖前写 |
+| `title` / `message` | 文本内容；与 `payload` 互斥 |
+| `payload` | 任意 JSON，落库为 `content_type: application/json` |
+| `correlation_id` | 命令/回执关联 ID |
+| `priority` / `tags` / `click` | 与投递入口一致 |
+| `idempotency_key` | 或同名请求头；同一主题内重放返回原消息（不再触发规则/广播） |
+
+响应 `{"data": {message}}`，包含 `id`、`kind`、`correlation_id`、`cursor` 等。
+
+### 10.3 读取
+
+- `GET /api/v1/hub/topics/{topic}/messages?after=<seq>&limit=<1-1000>&kind=`：返回 `seq > after` 的消息（升序），`next` 为最后一条的 `seq`。中枢读取忽略「已读 / 归档」这类人看的收件箱状态。
+- `GET /api/v1/hub/topics/{topic}/state/{key}`：返回状态槽位最新值；不存在或不是 `state` 时 404。
+- `GET /api/v1/hub/topics/{topic}/state`：返回该主题全部状态槽位的最新值（按槽位名排序），响应 `{"states": [...], "count": n}`。
+
+### 10.4 订阅（SSE）
+
+```http
+GET /api/v1/hub/topics/{topic}/events?since=<seq>
+Authorization: Bearer tk_xxx
+Last-Event-ID: <message-id>
+```
+
+- **默认只推实时**；`since=0` 才从最早回放，`since=<seq>` 回放该序号之后。带 `Last-Event-ID` 时按该消息的 seq 续传。
+- 每条事件的 `id:` 是消息 ID，`event: message`，`data:` 是消息 JSON（含内部 `seq`，供客户端计算滞后与续传）。
+- 语义为至少一次：订阅建立与回放之间存在极小窗口可能重复，客户端应按消息 ID 去重。
+- 服务端 30 秒心跳（`keepalive` 注释行）。慢消费者会被断开，依赖 `Last-Event-ID` 重连补齐。
+- 参考实现：`apprise-go` 的 `hub` 包（`Client.Subscribe` 自动带 `Last-Event-ID` 重连并按 ID 去重）。
+
+### 10.5 状态保留
+
+- `state` 消息的 `sequence_id` 等于状态键；最新值不设到期时间，常驻。
+- 被覆盖的历史修订按主题保留策略回收；主题为永久保留时历史也保留。
+- 删除/归档状态槽位与普通消息一致（管理端操作）。
+
+### 10.6 统计与注册表（管理员）
+
+- `GET /api/v1/hub/stats`：每个主题的当前消息数、未读数、订阅连接数、最新 `seq`、最落后订阅的已送达 `seq` 与滞后（`lag = last_seq - delivered_seq`）、最近 1 小时/24 小时发布量；以及全局订阅数。
+- `GET /api/v1/hub/apps`：从令牌与主题约定推导的应用注册表——令牌名、权限、主题模式、匹配到的主题、发布条数、最近发布时间、是否已撤销。
+
+限流按「令牌 + 主题」计：一个应用刷某个主题不会拖慢它对其它主题的发布。
+
+### 10.7 命令 / 回执模式
+
+命令与回执不需要新存储，用主题 + 关联 ID 表达：
+
+1. A 发布 `{"kind":"command","correlation_id":"c-1","payload":{...}}` 到 B 的主题（或共享命令主题）。
+2. B 订阅该主题，处理后发布 `kind=result`、`correlation_id=c-1` 的回执。
+3. A 通过订阅过滤 `correlation_id` 或按约定读取回执主题。
+
+客户端提供 `PublishState`、`GetState`、`Subscribe`、`Reply`，以及封装好的 `Request`：发布 `command` 后等待同 `correlation_id` 的 `result`（默认同主题，可用 `ReplyTopic` 指定回执主题；超时可控）。订阅读取失败由调用方重试，`Reply` 即对命令的回执。

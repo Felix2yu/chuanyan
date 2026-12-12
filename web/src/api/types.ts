@@ -95,6 +95,8 @@ export interface MessageItem {
   actions?: MessageAction[];
   attachment?: MessageAttachment;
   content_type?: string;
+  kind?: string;
+  correlation_id?: string;
   time: number;
   expires_at?: number;
   read: boolean;

@@ -2,7 +2,7 @@ GO ?= go
 PNPM ?= pnpm
 # VERSION / COMMIT / BUILD_TIME 的注入统一由 scripts/build.sh 处理。
 
-.PHONY: all dev web web-deps build test vet lint fmt docker interop clean
+.PHONY: all dev web web-deps build test vet lint fmt docker interop hub-e2e clean
 
 all: build
 
@@ -36,6 +36,9 @@ docker: build
 
 interop:
 	./interop/run.sh
+
+hub-e2e:
+	./scripts/hub-e2e.sh
 
 clean:
 	rm -rf bin web/node_modules

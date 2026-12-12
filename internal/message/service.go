@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Felix2yu/chuanyan/internal/model"
 	"github.com/Felix2yu/chuanyan/internal/store"
@@ -104,6 +105,11 @@ type PublishInput struct {
 	AttachmentText string
 	AttachmentFile *PublishAttachment
 	ContentType    string
+	Kind           string
+	// Key 是 state 消息的状态槽位；同一 topic+key 后写覆盖前写。
+	Key            string
+	CorrelationID  string
+	IdempotencyKey string
 	Cacheable      bool
 	SequenceID     string
 	OriginTokenID  int64
@@ -131,6 +137,22 @@ func (s *Service) Publish(ctx context.Context, input PublishInput) (model.Messag
 		return model.Message{}, fmt.Errorf("%w: %s", ErrInvalid, err)
 	}
 
+	kind := strings.TrimSpace(input.Kind)
+	if kind == "" {
+		kind = model.KindEvent
+	}
+	if !model.ValidKind(kind) {
+		return model.Message{}, fmt.Errorf("%w: invalid kind", ErrInvalid)
+	}
+	correlationID := strings.TrimSpace(input.CorrelationID)
+	if len(correlationID) > 128 || !utf8.ValidString(correlationID) {
+		return model.Message{}, fmt.Errorf("%w: invalid correlation ID", ErrInvalid)
+	}
+	idempotencyKey := strings.TrimSpace(input.IdempotencyKey)
+	if len(idempotencyKey) > 128 || !utf8.ValidString(idempotencyKey) {
+		return model.Message{}, fmt.Errorf("%w: invalid idempotency key", ErrInvalid)
+	}
+
 	now := s.now().Unix()
 	retention, err := s.effectiveRetention(ctx, input.Topic)
 	if err != nil {
@@ -144,6 +166,16 @@ func (s *Service) Publish(ctx context.Context, input PublishInput) (model.Messag
 		return model.Message{}, fmt.Errorf("%w: invalid message ID", ErrInvalid)
 	}
 	sequenceID := input.SequenceID
+	if kind == model.KindState {
+		key := strings.TrimSpace(input.Key)
+		if key == "" {
+			key = sequenceID
+		}
+		if key == "" || !model.ValidSequenceID(key) {
+			return model.Message{}, fmt.Errorf("%w: invalid state key", ErrInvalid)
+		}
+		sequenceID = key
+	}
 	if sequenceID == "" {
 		sequenceID = id
 	}
@@ -155,6 +187,15 @@ func (s *Service) Publish(ctx context.Context, input PublishInput) (model.Messag
 	}
 	contentType := input.ContentType
 	expiresAt := model.ExpiresAt(now, retention)
+	var expirePreviousAt *int64
+	if kind == model.KindState {
+		// 状态的最新值常驻，被覆盖的历史按主题保留策略回收。
+		expiresAt = nil
+		if retention > 0 {
+			previous := now + retention
+			expirePreviousAt = &previous
+		}
+	}
 	var fileRecord *store.AttachmentRecord
 	if input.AttachmentFile != nil {
 		if !input.Cacheable {
@@ -173,20 +214,22 @@ func (s *Service) Publish(ctx context.Context, input PublishInput) (model.Messag
 	}
 
 	result := model.Message{
-		ID:          id,
-		SequenceID:  sequenceID,
-		Time:        now,
-		Event:       model.EventMessage,
-		Topic:       input.Topic,
-		Title:       input.Title,
-		Message:     input.Message,
-		Priority:    priority,
-		Tags:        input.Tags,
-		Click:       input.Click,
-		Icon:        input.Icon,
-		Actions:     input.Actions,
-		Attachment:  input.Attachment,
-		ContentType: contentType,
+		ID:            id,
+		SequenceID:    sequenceID,
+		Time:          now,
+		Event:         model.EventMessage,
+		Topic:         input.Topic,
+		Title:         input.Title,
+		Message:       input.Message,
+		Priority:      priority,
+		Tags:          input.Tags,
+		Click:         input.Click,
+		Icon:          input.Icon,
+		Actions:       input.Actions,
+		Attachment:    input.Attachment,
+		ContentType:   contentType,
+		Kind:          kind,
+		CorrelationID: correlationID,
 	}
 	if expiresAt != nil {
 		result.Expires = *expiresAt
@@ -198,30 +241,48 @@ func (s *Service) Publish(ctx context.Context, input PublishInput) (model.Messag
 		return wire, nil
 	}
 	record := store.MessageRecord{
-		ID:             id,
-		Topic:          input.Topic,
-		SequenceID:     sequenceID,
-		Event:          model.EventMessage,
-		Time:           now,
-		ExpiresAt:      expiresAt,
-		Title:          input.Title,
-		Body:           input.Message,
-		Priority:       priority,
-		Tags:           input.Tags,
-		Click:          input.Click,
-		Icon:           input.Icon,
-		Actions:        input.Actions,
-		ContentType:    contentType,
-		Attachment:     input.Attachment,
-		AttachmentText: input.AttachmentText,
-		File:           fileRecord,
-		OriginTokenID:  input.OriginTokenID,
-		BridgeDepth:    input.BridgeDepth,
-		BridgePath:     input.BridgePath,
-		RootMessageID:  input.RootMessageID,
+		ID:               id,
+		Topic:            input.Topic,
+		SequenceID:       sequenceID,
+		Event:            model.EventMessage,
+		Time:             now,
+		ExpiresAt:        expiresAt,
+		Title:            input.Title,
+		Body:             input.Message,
+		Priority:         priority,
+		Tags:             input.Tags,
+		Click:            input.Click,
+		Icon:             input.Icon,
+		Actions:          input.Actions,
+		ContentType:      contentType,
+		Attachment:       input.Attachment,
+		AttachmentText:   input.AttachmentText,
+		File:             fileRecord,
+		Kind:             kind,
+		CorrelationID:    correlationID,
+		IdempotencyKey:   idempotencyKey,
+		ExpirePreviousAt: expirePreviousAt,
+		OriginTokenID:    input.OriginTokenID,
+		BridgeDepth:      input.BridgeDepth,
+		BridgePath:       input.BridgePath,
+		RootMessageID:    input.RootMessageID,
 	}
 	if err := s.store.PublishMessage(ctx, record); err != nil {
+		var duplicate *store.DuplicateMessageError
+		if errors.As(err, &duplicate) {
+			// 幂等重放：返回已落库的消息，不再广播或触发规则。
+			detail, lookupErr := s.store.MessageDetailByID(ctx, duplicate.ID, s.retentionSeconds)
+			if lookupErr != nil {
+				return model.Message{}, lookupErr
+			}
+			wire := detail.Message.ForJSON()
+			wire.Seq = detail.Seq
+			return wire, nil
+		}
 		return model.Message{}, err
+	}
+	if seq, seqErr := s.store.MessageSeqByID(ctx, id); seqErr == nil {
+		result.Seq = seq
 	}
 	wire := result.ForJSON()
 	s.broadcast(wire)

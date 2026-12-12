@@ -83,7 +83,7 @@ func (h *Handler) handleJSONPublish(w http.ResponseWriter, r *http.Request) {
 
 	params := make([]*publishParams, 0, len(bodies))
 	for index := range bodies {
-		item, err := buildJSONParams(meta, &bodies[index])
+		item, err := buildJSONParams(meta, &bodies[index], r.Header.Get("Idempotency-Key"))
 		if err != nil {
 			h.fail(w, indexedError(index, len(bodies), err))
 			return
@@ -106,18 +106,22 @@ func (h *Handler) handleJSONPublish(w http.ResponseWriter, r *http.Request) {
 	results := make([]model.Message, 0, len(params))
 	for _, item := range params {
 		result, err := h.service.Publish(r.Context(), message.PublishInput{
-			Topic:         item.topic,
-			Title:         item.title,
-			Message:       item.message,
-			Priority:      item.priority,
-			Tags:          item.tags,
-			Actions:       item.actions,
-			Click:         item.click,
-			Icon:          item.icon,
-			Attachment:    item.attachment,
-			ContentType:   item.contentType(),
-			Cacheable:     true,
-			OriginTokenID: identity.TokenID,
+			Topic:          item.topic,
+			Title:          item.title,
+			Message:        item.message,
+			Priority:       item.priority,
+			Tags:           item.tags,
+			Actions:        item.actions,
+			Click:          item.click,
+			Icon:           item.icon,
+			Attachment:     item.attachment,
+			ContentType:    item.contentType(),
+			Kind:           item.kind,
+			Key:            item.key,
+			CorrelationID:  item.correlationID,
+			IdempotencyKey: item.idempotencyKey,
+			Cacheable:      true,
+			OriginTokenID:  identity.TokenID,
 		})
 		if err != nil {
 			h.publishFailure(w, err, item.topic)

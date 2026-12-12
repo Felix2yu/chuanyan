@@ -45,6 +45,8 @@ type Server struct {
 	logger         *slog.Logger
 	limiter        *loginLimiter
 	ingressLimiter *rateLimiter
+	hubProgress    *hubProgress
+	hubConnSeq     int64
 }
 
 // Option 定制 HTTP 层可选依赖。
@@ -83,6 +85,7 @@ func New(cfg config.Config, st *store.Store, authService *auth.Service, messageS
 		logger:         logger,
 		limiter:        newLoginLimiter(5, 5*time.Minute),
 		ingressLimiter: newRateLimiter(cfg.IngressRate, cfg.IngressBurst),
+		hubProgress:    newHubProgress(),
 		httpClient: &http.Client{
 			Timeout: cfg.HTTPTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -122,6 +125,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/messages/{id}/archive", s.authed("", true, s.handleSetMessageArchived))
 	mux.HandleFunc("POST /api/v1/messages/batch", s.authed("", true, s.handleBatchMessages))
 	mux.HandleFunc("GET /api/v1/messages/export", s.authed("", true, s.handleExportMessages))
+	// 中枢面：应用令牌按 publish/subscribe 与主题模式访问。
+	mux.HandleFunc("POST /api/v1/hub/topics/{topic}/messages", s.handleHubPublish)
+	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/messages", s.handleHubMessages)
+	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/state", s.handleHubStates)
+	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/state/{key}", s.handleHubState)
+	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/events", s.handleHubEvents)
+	mux.HandleFunc("GET /api/v1/hub/stats", s.authed("", true, s.handleHubStats))
+	mux.HandleFunc("GET /api/v1/hub/apps", s.authed("", true, s.handleHubApps))
 	mux.HandleFunc("DELETE /api/v1/messages/{id}", s.authed("", true, s.handleDeleteMessageAdmin))
 	mux.HandleFunc("POST /api/v1/messages/read-all", s.authed("", true, s.handleReadAll))
 	mux.HandleFunc("GET /api/v1/settings", s.authed("", true, s.handleGetSettings))

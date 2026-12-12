@@ -47,6 +47,11 @@ type MessageRecord struct {
 	BridgeDepth    int
 	BridgePath     []int64
 	RootMessageID  string
+	Kind           string
+	CorrelationID  string
+	IdempotencyKey string
+	// ExpirePreviousAt 用于 state：把被覆盖的上一版设为该到期时间，保持历史可回收。
+	ExpirePreviousAt *int64
 }
 
 // CurrentMessage 是某个逻辑消息的当前投影及单用户状态。
@@ -55,6 +60,13 @@ type CurrentMessage struct {
 	ReadAt  *int64
 	Pinned  bool
 }
+
+// DuplicateMessageError 表示幂等键已存在；ID 是已落库的消息。
+type DuplicateMessageError struct {
+	ID string
+}
+
+func (e *DuplicateMessageError) Error() string { return "duplicate message" }
 
 // PublishMessage 在单个事务中自动创建主题、写入消息事件并更新当前投影。
 func (s *Store) PublishMessage(ctx context.Context, record MessageRecord) (err error) {
@@ -73,6 +85,10 @@ func (s *Store) PublishMessage(ctx context.Context, record MessageRecord) (err e
 			return fmt.Errorf("序列化附件失败: %w", err)
 		}
 		attachment = string(encoded)
+	}
+	kind := record.Kind
+	if kind == "" {
+		kind = model.KindEvent
 	}
 	var bridgePath any
 	if len(record.BridgePath) > 0 {
@@ -97,16 +113,38 @@ func (s *Store) PublishMessage(ctx context.Context, record MessageRecord) (err e
 	if err != nil {
 		return err
 	}
+	if record.IdempotencyKey != "" {
+		var existing string
+		lookupErr := tx.QueryRowContext(ctx,
+			`SELECT id FROM messages WHERE topic_id = ? AND idempotency_key = ?`,
+			topicID, record.IdempotencyKey).Scan(&existing)
+		if lookupErr == nil {
+			return &DuplicateMessageError{ID: existing}
+		}
+		if !errors.Is(lookupErr, sql.ErrNoRows) {
+			return fmt.Errorf("查询幂等键失败: %w", lookupErr)
+		}
+	}
+	if record.Kind == model.KindState && record.ExpirePreviousAt != nil {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE messages SET expires_at = ?
+			WHERE id = (SELECT current_message_id FROM message_state WHERE topic_id = ? AND sequence_id = ?)
+			  AND expires_at IS NULL`, *record.ExpirePreviousAt, topicID, record.SequenceID); err != nil {
+			return fmt.Errorf("更新状态历史到期时间失败: %w", err)
+		}
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
 			id, topic_id, sequence_id, event, time, expires_at, title, body, priority,
 			tags_json, click, icon, actions_json, content_type, attachment_json, attachment_text,
+			kind, correlation_id, idempotency_key,
 			cacheable, origin_token_id, bridge_depth, bridge_path_json, root_message_id, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
 		record.ID, topicID, record.SequenceID, record.Event, record.Time, record.ExpiresAt,
 		record.Title, record.Body, record.Priority, string(tags), nullableString(record.Click),
 		nullableString(record.Icon), string(actions), nullableString(record.ContentType),
 		attachment, nullableString(record.AttachmentText),
+		kind, nullableString(record.CorrelationID), nullableString(record.IdempotencyKey),
 		nullableTokenID(record.OriginTokenID), record.BridgeDepth, bridgePath,
 		nullableString(record.RootMessageID), record.Time)
 	if err != nil {
@@ -154,6 +192,7 @@ func (s *Store) CurrentMessages(ctx context.Context, topic string, limit int) ([
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT m.id, m.sequence_id, m.event, m.time, m.expires_at, m.title, m.body, m.priority,
 		       m.tags_json, m.click, m.icon, m.actions_json, m.content_type, m.attachment_json,
+		       m.kind, COALESCE(m.correlation_id, ''),
 		       ms.read_at, ms.pinned
 		FROM message_state ms
 		JOIN messages m ON m.id = ms.current_message_id
@@ -181,6 +220,7 @@ func (s *Store) CurrentMessageBySequence(ctx context.Context, topic, sequenceID 
 	row := s.db.QueryRowContext(ctx, `
 		SELECT m.id, m.sequence_id, m.event, m.time, m.expires_at, m.title, m.body, m.priority,
 		       m.tags_json, m.click, m.icon, m.actions_json, m.content_type, m.attachment_json,
+		       m.kind, COALESCE(m.correlation_id, ''),
 		       ms.read_at, ms.pinned
 		FROM message_state ms
 		JOIN messages m ON m.id = ms.current_message_id
@@ -218,22 +258,24 @@ func (s *Store) AttachmentByKey(ctx context.Context, storageKey string) (*Attach
 
 func scanCurrentMessage(row rowScanner, topic string) (*CurrentMessage, error) {
 	var (
-		current    CurrentMessage
-		expiresAt  sql.NullInt64
-		tags       string
-		click      sql.NullString
-		icon       sql.NullString
-		actions    string
-		content    sql.NullString
-		attachment sql.NullString
-		readAt     sql.NullInt64
-		pinned     int
+		current     CurrentMessage
+		expiresAt   sql.NullInt64
+		tags        string
+		click       sql.NullString
+		icon        sql.NullString
+		actions     string
+		content     sql.NullString
+		attachment  sql.NullString
+		readAt      sql.NullInt64
+		pinned      int
+		kind        string
+		correlation string
 	)
 	if err := row.Scan(
 		&current.Message.ID, &current.Message.SequenceID, &current.Message.Event,
 		&current.Message.Time, &expiresAt, &current.Message.Title, &current.Message.Message,
 		&current.Message.Priority, &tags, &click, &icon, &actions, &content, &attachment,
-		&readAt, &pinned,
+		&kind, &correlation, &readAt, &pinned,
 	); err != nil {
 		return nil, err
 	}
@@ -250,6 +292,8 @@ func scanCurrentMessage(row rowScanner, topic string) (*CurrentMessage, error) {
 	current.Message.Click = click.String
 	current.Message.Icon = icon.String
 	current.Message.ContentType = content.String
+	current.Message.Kind = kind
+	current.Message.CorrelationID = correlation
 	if attachment.Valid && attachment.String != "" {
 		var value model.Attachment
 		if err := json.Unmarshal([]byte(attachment.String), &value); err != nil {

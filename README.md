@@ -101,6 +101,10 @@ Go 接收端可直接使用 `github.com/Felix2yu/chuanyan/internal/bridge.Verify
 
 规则列表支持复制（不含加密请求头与签名密钥）、导出为 JSON 与从 JSON 导入。收件箱可按当前筛选导出 CSV/JSON，CSV 会为 `= + - @` 开头的单元格加前缀单引号防公式注入。
 
+## 中枢面（应用间通信）
+
+除 Apprise 投递入口外，应用之间可以用 `/api/v1/hub` 传递事件与状态：`kind=state` 的同一 `key` 后写覆盖前写（最新值常驻），读取接口按 `seq` 游标补拉，SSE 订阅默认只听实时、带 `since`/`Last-Event-ID` 才回放。管理员可用 `/api/v1/hub/stats` 查看每主题订阅数与消费滞后、`/api/v1/hub/apps` 查看由令牌推导的应用注册表。认证沿用应用令牌的 `publish`/`subscribe` 与主题模式。完整契约见 [docs/protocol.md](docs/protocol.md) 第 10 节；Go 客户端在 `apprise-go` 的 `hub` 包，Swift 参考实现见 [docs/clients/swift.md](docs/clients/swift.md)。`make hub-e2e` 会启动临时实例并跑通 fork 的中枢集成测试。
+
 ## 本机应用发现
 
 扫描只读取项目根附近的少量元数据文件（`README.md`、`go.mod`、`package.json`、Compose/配置文件、`.env*` 等），识别 `ntfy`、`apprise`、`webhook`、`notify`/`通知`/`告警` 信号，建议主题为 `app-<目录名>`。限制目录深度、单文件 256 KiB、每项目 60 个候选文件，最多返回 120 个应用；跳过隐藏目录、依赖目录与 `chuanyan` 自身。
@@ -155,4 +159,4 @@ go test -race ./...
 make build
 ```
 
-端到端验证（Apprise 1.9.6 经 `ntfy://` / `ntfys://` 投递）见 `make interop`。协议契约与 `chuanyan://` 的字段矩阵见 [docs/protocol.md](docs/protocol.md)；基于 `apprise-go` golden 请求的契约测试在阶段 1 接入（见 `REVIEW_2026-12-12.md`）。
+端到端验证（Apprise 1.9.6 经 `ntfy://` / `ntfys://` 投递）见 `make interop`。中枢契约见 `make hub-e2e`（起临时实例并跑 `apprise-go` 的 hub 集成测试），CI 的 `hub-e2e` job 会自动执行。协议契约与 `chuanyan://` 的字段矩阵见 [docs/protocol.md](docs/protocol.md)；基于 `apprise-go` golden 请求的契约测试在阶段 1 接入（见 `REVIEW_2026-12-12.md`）。

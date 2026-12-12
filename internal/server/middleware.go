@@ -209,7 +209,8 @@ func (l *rateLimiter) pruneLocked(now time.Time) {
 // withIngressLimit 限制投递入口（非管理 API 的 POST）的请求速率。
 func (s *Server) withIngressLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || isAPIPath(r.URL.Path) {
+		// 投递入口与中枢发布共用限流；其余管理 API 不受影响。
+		if r.Method != http.MethodPost || (isAPIPath(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/api/v1/hub/")) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -224,11 +225,20 @@ func (s *Server) withIngressLimit(next http.Handler) http.Handler {
 
 // ingressKey 优先按凭据计流（同一令牌在 NAT 后仍单独限流），否则按来源 IP。
 func ingressKey(r *http.Request) string {
+	prefix := "ip:" + clientIP(r)
 	if header := strings.TrimSpace(r.Header.Get("Authorization")); header != "" {
 		sum := sha256.Sum256([]byte(header))
-		return "token:" + hex.EncodeToString(sum[:8])
+		prefix = "token:" + hex.EncodeToString(sum[:8])
 	}
-	return "ip:" + clientIP(r)
+	// 中枢发布按令牌 + 主题计流：一个应用刷某个主题不应拖垮其它主题。
+	const hubPrefix = "/api/v1/hub/topics/"
+	if strings.HasPrefix(r.URL.Path, hubPrefix) {
+		rest := strings.TrimPrefix(r.URL.Path, hubPrefix)
+		if topic, _, ok := strings.Cut(rest, "/"); ok && topic != "" {
+			return prefix + ":topic:" + topic
+		}
+	}
+	return prefix
 }
 
 // clientIP 返回用于登录限流的来源地址。只有本机反向代理传入的 X-Forwarded-For

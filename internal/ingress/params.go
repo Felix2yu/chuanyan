@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,42 +9,53 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Felix2yu/chuanyan/internal/model"
 )
 
 // publishParams 是 Apprise 投递请求归一化后的参数。
 type publishParams struct {
-	topic       string
-	title       string
-	message     string
-	priority    int
-	tags        []string
-	actions     []*model.Action
-	click       string
-	icon        string
-	attach      string
-	attachment  *model.Attachment
-	filename    string
-	markdown    bool
-	localUpload bool
+	topic          string
+	title          string
+	message        string
+	priority       int
+	tags           []string
+	actions        []*model.Action
+	click          string
+	icon           string
+	attach         string
+	attachment     *model.Attachment
+	filename       string
+	markdown       bool
+	localUpload    bool
+	kind           string
+	key            string
+	correlationID  string
+	idempotencyKey string
+	jsonPayload    bool
 }
 
 // publishJSON 是 POST / 的 JSON 正文。字段与同名请求头等价，二者同时出现时请求头优先。
 type publishJSON struct {
-	Topic    string          `json:"topic"`
-	Title    string          `json:"title"`
-	Message  string          `json:"message"`
-	Attach   string          `json:"attach"`
-	Filename string          `json:"filename"`
-	Priority flexPriority    `json:"priority"`
-	Tags     []string        `json:"tags"`
-	Click    string          `json:"click"`
-	Icon     string          `json:"icon"`
-	Actions  json.RawMessage `json:"actions"`
-	Markdown bool            `json:"markdown"`
-	Delay    string          `json:"delay"`
-	Email    string          `json:"email"`
+	Topic          string          `json:"topic"`
+	Title          string          `json:"title"`
+	Message        string          `json:"message"`
+	Attach         string          `json:"attach"`
+	Filename       string          `json:"filename"`
+	Priority       flexPriority    `json:"priority"`
+	Tags           []string        `json:"tags"`
+	Click          string          `json:"click"`
+	Icon           string          `json:"icon"`
+	Actions        json.RawMessage `json:"actions"`
+	Markdown       bool            `json:"markdown"`
+	Delay          string          `json:"delay"`
+	Email          string          `json:"email"`
+	Kind           string          `json:"kind"`
+	Key            string          `json:"key"`
+	CorrelationID  string          `json:"correlation_id"`
+	IdempotencyKey string          `json:"idempotency_key"`
+	Payload        json.RawMessage `json:"payload"`
 }
 
 // flexPriority 接受 ntfy 的两种写法：数字 1-5，或 min/low/default/high/max/urgent。
@@ -169,10 +181,26 @@ func decodePublishBodies(w http.ResponseWriter, r *http.Request, maxBytes int64)
 }
 
 // buildJSONParams 合并请求头与一份 JSON 正文；请求头优先，JSON 作为补充。
-func buildJSONParams(meta *headerMeta, body *publishJSON) (*publishParams, error) {
+func buildJSONParams(meta *headerMeta, body *publishJSON, idempotencyHeader string) (*publishParams, error) {
 	params := &publishParams{}
 	if err := meta.apply(params); err != nil {
 		return nil, err
+	}
+	params.kind = strings.TrimSpace(body.Kind)
+	if params.kind == "" {
+		params.kind = model.KindEvent
+	}
+	if !model.ValidKind(params.kind) {
+		return nil, newPublishError(http.StatusBadRequest, "invalid request: kind must be event, state, command or result")
+	}
+	params.key = strings.TrimSpace(body.Key)
+	params.correlationID = strings.TrimSpace(body.CorrelationID)
+	params.idempotencyKey = strings.TrimSpace(body.IdempotencyKey)
+	if header := strings.TrimSpace(idempotencyHeader); header != "" {
+		params.idempotencyKey = header
+	}
+	if len(params.idempotencyKey) > 128 || !utf8.ValidString(params.idempotencyKey) {
+		return nil, newPublishError(http.StatusBadRequest, "invalid request: invalid idempotency key")
 	}
 	if strings.TrimSpace(body.Delay) != "" {
 		return nil, newPublishError(http.StatusBadRequest, "invalid request: delay is not supported")
@@ -185,6 +213,17 @@ func buildJSONParams(meta *headerMeta, body *publishJSON) (*publishParams, error
 	params.message = body.Message
 	params.attach = strings.TrimSpace(body.Attach)
 	params.filename = strings.TrimSpace(body.Filename)
+	if len(body.Payload) > 0 && string(body.Payload) != "null" {
+		if strings.TrimSpace(body.Message) != "" {
+			return nil, newPublishError(http.StatusBadRequest, "invalid request: message and payload are mutually exclusive")
+		}
+		var compacted bytes.Buffer
+		if err := json.Compact(&compacted, body.Payload); err != nil {
+			return nil, newPublishError(http.StatusBadRequest, "invalid request: payload is not valid JSON")
+		}
+		params.message = compacted.String()
+		params.jsonPayload = true
+	}
 
 	if meta.priority == "" && body.Priority.set {
 		params.priority = body.Priority.value
@@ -258,6 +297,9 @@ func (p *publishParams) finish() error {
 }
 
 func (p *publishParams) contentType() string {
+	if p.jsonPayload {
+		return model.ContentTypeJSON
+	}
 	if p.markdown {
 		return model.ContentTypeMarkdown
 	}

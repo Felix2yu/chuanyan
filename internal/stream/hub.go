@@ -64,6 +64,19 @@ func (h *Hub) Publish(msg model.Message) {
 	h.mu.Unlock()
 }
 
+// TopicCount 返回匹配某个主题的订阅者数量。
+func (h *Hub) TopicCount(topic string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	count := 0
+	for _, sub := range h.subscribers {
+		if sub.matches(topic) {
+			count++
+		}
+	}
+	return count
+}
+
 // Count 返回当前订阅者数量，用于测试与监控。
 func (h *Hub) Count() int {
 	h.mu.RLock()

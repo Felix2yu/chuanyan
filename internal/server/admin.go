@@ -64,26 +64,28 @@ type originView struct {
 
 // messageView 是管理端消息列表项的响应形状。
 type messageView struct {
-	ID          string            `json:"id"`
-	SequenceID  string            `json:"sequence_id,omitempty"`
-	Topic       string            `json:"topic"`
-	Title       string            `json:"title"`
-	Message     string            `json:"message"`
-	Priority    int               `json:"priority"`
-	Tags        []string          `json:"tags"`
-	Click       string            `json:"click,omitempty"`
-	Icon        string            `json:"icon,omitempty"`
-	Actions     []*model.Action   `json:"actions,omitempty"`
-	Attachment  *model.Attachment `json:"attachment,omitempty"`
-	ContentType string            `json:"content_type,omitempty"`
-	Time        int64             `json:"time"`
-	ExpiresAt   *int64            `json:"expires_at,omitempty"`
-	Read        bool              `json:"read"`
-	ReadAt      *int64            `json:"read_at,omitempty"`
-	Pinned      bool              `json:"pinned"`
-	Archived    bool              `json:"archived"`
-	Origin      *originView       `json:"origin,omitempty"`
-	Cursor      int64             `json:"cursor"`
+	ID            string            `json:"id"`
+	SequenceID    string            `json:"sequence_id,omitempty"`
+	Topic         string            `json:"topic"`
+	Title         string            `json:"title"`
+	Message       string            `json:"message"`
+	Priority      int               `json:"priority"`
+	Tags          []string          `json:"tags"`
+	Click         string            `json:"click,omitempty"`
+	Icon          string            `json:"icon,omitempty"`
+	Actions       []*model.Action   `json:"actions,omitempty"`
+	Attachment    *model.Attachment `json:"attachment,omitempty"`
+	ContentType   string            `json:"content_type,omitempty"`
+	Kind          string            `json:"kind,omitempty"`
+	CorrelationID string            `json:"correlation_id,omitempty"`
+	Time          int64             `json:"time"`
+	ExpiresAt     *int64            `json:"expires_at,omitempty"`
+	Read          bool              `json:"read"`
+	ReadAt        *int64            `json:"read_at,omitempty"`
+	Pinned        bool              `json:"pinned"`
+	Archived      bool              `json:"archived"`
+	Origin        *originView       `json:"origin,omitempty"`
+	Cursor        int64             `json:"cursor"`
 }
 
 // retentionView 描述消息所在主题的保留策略。
@@ -165,24 +167,26 @@ func toTopicView(topic store.TopicSummary) topicView {
 
 func toMessageView(item store.MessageListItem) messageView {
 	view := messageView{
-		ID:          item.Message.ID,
-		SequenceID:  item.Message.SequenceID,
-		Topic:       item.Message.Topic,
-		Title:       item.Message.Title,
-		Message:     item.Message.Message,
-		Priority:    item.Message.Priority,
-		Tags:        item.Message.Tags,
-		Click:       item.Message.Click,
-		Icon:        item.Message.Icon,
-		Actions:     item.Message.Actions,
-		Attachment:  item.Message.Attachment,
-		ContentType: item.Message.ContentType,
-		Time:        item.Message.Time,
-		Read:        item.ReadAt != nil,
-		ReadAt:      item.ReadAt,
-		Pinned:      item.Pinned,
-		Archived:    item.Archived,
-		Cursor:      item.Seq,
+		ID:            item.Message.ID,
+		SequenceID:    item.Message.SequenceID,
+		Topic:         item.Message.Topic,
+		Title:         item.Message.Title,
+		Message:       item.Message.Message,
+		Priority:      item.Message.Priority,
+		Tags:          item.Message.Tags,
+		Click:         item.Message.Click,
+		Icon:          item.Message.Icon,
+		Actions:       item.Message.Actions,
+		Attachment:    item.Message.Attachment,
+		ContentType:   item.Message.ContentType,
+		Kind:          item.Message.Kind,
+		CorrelationID: item.Message.CorrelationID,
+		Time:          item.Message.Time,
+		Read:          item.ReadAt != nil,
+		ReadAt:        item.ReadAt,
+		Pinned:        item.Pinned,
+		Archived:      item.Archived,
+		Cursor:        item.Seq,
 	}
 	if item.Message.Expires > 0 {
 		expires := item.Message.Expires

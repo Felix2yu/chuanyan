@@ -48,6 +48,7 @@ type MessageFilter struct {
 	Priority *int
 	Tag      string
 	Status   string
+	Kind     string
 	Pinned   *bool
 	Limit    int
 	// Cursor 使用内部自增 seq 倒序翻页；0 表示从最新开始。
@@ -378,6 +379,7 @@ func (s *Store) TopicNames(ctx context.Context) ([]string, error) {
 const messageColumns = `
 	m.seq, m.id, m.sequence_id, m.event, m.time, m.expires_at, m.title, m.body, m.priority,
 	m.tags_json, m.click, m.icon, m.actions_json, m.content_type, m.attachment_json,
+	m.kind, COALESCE(m.correlation_id, ''),
 	ms.read_at, ms.pinned, ms.archived_at IS NOT NULL, m.origin_token_id, COALESCE(tk.name, ''), t.name`
 
 const messageJoins = `
@@ -420,6 +422,10 @@ func messageFilterClauses(filter MessageFilter) ([]string, []any) {
 	if filter.Tag != "" {
 		clauses = append(clauses, "EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE value = ?)")
 		args = append(args, filter.Tag)
+	}
+	if filter.Kind != "" {
+		clauses = append(clauses, "m.kind = ?")
+		args = append(args, filter.Kind)
 	}
 	switch filter.Status {
 	case "unread":
@@ -502,6 +508,141 @@ func (s *Store) ExportMessages(ctx context.Context, filter MessageFilter, maxRow
 	return items, rows.Err()
 }
 
+// HubMessages 返回某主题 seq > after 的消息（机器消费面），按 seq 升序。
+// 归档与已读属于人看的收件箱语义，中枢读取忽略它们。
+func (s *Store) HubMessages(ctx context.Context, topic string, after int64, kind string, limit int) ([]MessageListItem, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	clauses := []string{"t.name = ?", "ms.deleted_at IS NULL", "m.event = ?", "m.seq > ?"}
+	args := []any{topic, model.EventMessage, after}
+	if kind != "" {
+		clauses = append(clauses, "m.kind = ?")
+		args = append(args, kind)
+	}
+	query := messageSelect + "\n\tWHERE " + strings.Join(clauses, " AND ") + `
+	ORDER BY m.seq ASC
+	LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询中枢消息失败: %w", err)
+	}
+	defer rows.Close()
+	items := make([]MessageListItem, 0, limit)
+	for rows.Next() {
+		item, err := scanMessageItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *item)
+	}
+	return items, rows.Err()
+}
+
+// LatestSeq 返回主题当前最大消息序号；没有消息时为 0。
+func (s *Store) LatestSeq(ctx context.Context, topic string) (int64, error) {
+	var seq int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(m.seq), 0)
+		FROM messages m JOIN topics t ON t.id = m.topic_id
+		WHERE t.name = ? AND m.event = ?`, topic, model.EventMessage).Scan(&seq)
+	if err != nil {
+		return 0, fmt.Errorf("查询最新序号失败: %w", err)
+	}
+	return seq, nil
+}
+
+// PublishActivity 返回 since 之后每个主题的发布条数（含事件与状态）。
+func (s *Store) PublishActivity(ctx context.Context, since int64) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.name, COUNT(*)
+		FROM messages m JOIN topics t ON t.id = m.topic_id
+		WHERE m.event = ? AND m.time >= ?
+		GROUP BY t.name`, model.EventMessage, since)
+	if err != nil {
+		return nil, fmt.Errorf("统计发布活动失败: %w", err)
+	}
+	defer rows.Close()
+	activity := make(map[string]int64)
+	for rows.Next() {
+		var name string
+		var count int64
+		if err := rows.Scan(&name, &count); err != nil {
+			return nil, err
+		}
+		activity[name] = count
+	}
+	return activity, rows.Err()
+}
+
+// TokenActivity 返回每个来源令牌的发布条数与最近发布时间。
+func (s *Store) TokenActivity(ctx context.Context) (map[int64]TokenPublishActivity, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT origin_token_id, COUNT(*), MAX(time)
+		FROM messages
+		WHERE event = ? AND origin_token_id IS NOT NULL
+		GROUP BY origin_token_id`, model.EventMessage)
+	if err != nil {
+		return nil, fmt.Errorf("统计令牌活动失败: %w", err)
+	}
+	defer rows.Close()
+	activity := make(map[int64]TokenPublishActivity)
+	for rows.Next() {
+		var id int64
+		var item TokenPublishActivity
+		if err := rows.Scan(&id, &item.Count, &item.LastAt); err != nil {
+			return nil, err
+		}
+		activity[id] = item
+	}
+	return activity, rows.Err()
+}
+
+// TokenPublishActivity 是某个令牌的发布统计。
+type TokenPublishActivity struct {
+	Count  int64
+	LastAt int64
+}
+
+// HubStates 返回主题下每个状态槽位的最新值（按槽位名稳定排序）。
+func (s *Store) HubStates(ctx context.Context, topic string, limit int) ([]MessageListItem, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	query := messageSelect + `
+	WHERE t.name = ? AND ms.deleted_at IS NULL AND m.event = ? AND m.kind = ?
+	ORDER BY m.sequence_id ASC
+	LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, query, topic, model.EventMessage, model.KindState, limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询状态快照失败: %w", err)
+	}
+	defer rows.Close()
+	items := make([]MessageListItem, 0, 16)
+	for rows.Next() {
+		item, err := scanMessageItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *item)
+	}
+	return items, rows.Err()
+}
+
+// MessageSeqByID 返回消息的内部序号，用于 SSE 断线续传。
+func (s *Store) MessageSeqByID(ctx context.Context, id string) (int64, error) {
+	var seq int64
+	err := s.db.QueryRowContext(ctx, `SELECT seq FROM messages WHERE id = ?`, id).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("查询消息序号失败: %w", err)
+	}
+	return seq, nil
+}
+
 // MessageDetailByID 返回单条消息详情；不存在或已删除时返回 ErrNotFound。
 func (s *Store) MessageDetailByID(ctx context.Context, id string, globalFallback int64) (*MessageDetail, error) {
 	global, err := s.GlobalRetention(ctx, globalFallback)
@@ -555,24 +696,27 @@ func (s *Store) MessageTarget(ctx context.Context, id string) (string, string, e
 // scanMessageItem 解析 messageSelect 的列，extra 用于详情附加列。
 func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 	var (
-		item       MessageListItem
-		expiresAt  sql.NullInt64
-		tags       string
-		click      sql.NullString
-		icon       sql.NullString
-		actions    string
-		content    sql.NullString
-		attachment sql.NullString
-		readAt     sql.NullInt64
-		pinned     int
-		archived   int
-		originID   sql.NullInt64
-		origin     string
+		item        MessageListItem
+		expiresAt   sql.NullInt64
+		tags        string
+		click       sql.NullString
+		icon        sql.NullString
+		actions     string
+		content     sql.NullString
+		attachment  sql.NullString
+		readAt      sql.NullInt64
+		pinned      int
+		archived    int
+		kind        string
+		correlation string
+		originID    sql.NullInt64
+		origin      string
 	)
 	dest := []any{
 		&item.Seq, &item.Message.ID, &item.Message.SequenceID, &item.Message.Event,
 		&item.Message.Time, &expiresAt, &item.Message.Title, &item.Message.Message,
 		&item.Message.Priority, &tags, &click, &icon, &actions, &content, &attachment,
+		&kind, &correlation,
 		&readAt, &pinned, &archived, &originID, &origin, &item.Message.Topic,
 	}
 	dest = append(dest, extra...)
@@ -591,6 +735,8 @@ func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 	item.Message.Click = click.String
 	item.Message.Icon = icon.String
 	item.Message.ContentType = content.String
+	item.Message.Kind = kind
+	item.Message.CorrelationID = correlation
 	if attachment.Valid && attachment.String != "" {
 		var value model.Attachment
 		if err := json.Unmarshal([]byte(attachment.String), &value); err != nil {
