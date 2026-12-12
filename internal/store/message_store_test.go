@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -166,5 +167,69 @@ func TestPublishMessageCanceledContextLeavesNothing(t *testing.T) {
 	}
 	if topics != 0 || messages != 0 || states != 0 {
 		t.Fatalf("事务失败后残留数据: topics=%d messages=%d states=%d", topics, messages, states)
+	}
+}
+
+func TestStateMessageLastValueWinsAndHistoryExpires(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	expireAt := now + 60
+	first := MessageRecord{
+		ID: "hubState0001", Topic: "hub", SequenceID: "battery",
+		Event: model.EventMessage, Time: now, Body: "80", Kind: model.KindState,
+	}
+	if err := st.PublishMessage(ctx, first); err != nil {
+		t.Fatalf("发布状态失败: %v", err)
+	}
+	second := MessageRecord{
+		ID: "hubState0002", Topic: "hub", SequenceID: "battery",
+		Event: model.EventMessage, Time: now + 1, Body: "70", Kind: model.KindState,
+		ExpirePreviousAt: &expireAt,
+	}
+	if err := st.PublishMessage(ctx, second); err != nil {
+		t.Fatalf("更新状态失败: %v", err)
+	}
+
+	current, err := st.CurrentMessageBySequence(ctx, "hub", "battery")
+	if err != nil {
+		t.Fatalf("读取状态失败: %v", err)
+	}
+	if current.Message.ID != "hubState0002" {
+		t.Fatalf("状态应取最新值，得到 %s", current.Message.ID)
+	}
+
+	var historyExpiry, currentExpiry sql.NullInt64
+	if err := st.DB().QueryRow(`SELECT expires_at FROM messages WHERE id = ?`, "hubState0001").Scan(&historyExpiry); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRow(`SELECT expires_at FROM messages WHERE id = ?`, "hubState0002").Scan(&currentExpiry); err != nil {
+		t.Fatal(err)
+	}
+	if !historyExpiry.Valid || historyExpiry.Int64 != expireAt {
+		t.Fatalf("历史修订应设置到期时间，得到 %+v", historyExpiry)
+	}
+	if currentExpiry.Valid {
+		t.Fatalf("最新状态不应设置到期时间，得到 %d", currentExpiry.Int64)
+	}
+}
+
+func TestPublishIdempotencyKeyRejectsDuplicate(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	record := MessageRecord{
+		ID: "hubIdem00001", Topic: "hub", SequenceID: "hubIdem00001",
+		Event: model.EventMessage, Time: now, Body: "once",
+		IdempotencyKey: "req-1", Kind: model.KindEvent,
+	}
+	if err := st.PublishMessage(ctx, record); err != nil {
+		t.Fatalf("首次发布失败: %v", err)
+	}
+	record.ID = "hubIdem00002"
+	err := st.PublishMessage(ctx, record)
+	var duplicate *DuplicateMessageError
+	if !errors.As(err, &duplicate) || duplicate.ID != "hubIdem00001" {
+		t.Fatalf("重复幂等键应返回 DuplicateMessageError，得到 %v", err)
 	}
 }
