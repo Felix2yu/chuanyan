@@ -438,7 +438,12 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, _ *a
 	for _, item := range page.Items {
 		items = append(items, toMessageView(item))
 	}
-	writeData(w, http.StatusOK, map[string]any{"items": items, "next_cursor": page.NextCursor})
+	// 游标是 (time<<32|seq) 复合编码，可能超过 JS 安全整数，必须以字符串传输。
+	nextCursor := ""
+	if page.NextCursor > 0 {
+		nextCursor = strconv.FormatInt(page.NextCursor, 10)
+	}
+	writeData(w, http.StatusOK, map[string]any{"items": items, "next_cursor": nextCursor})
 }
 
 // handleSetMessageArchived 归档或取消归档单条消息。

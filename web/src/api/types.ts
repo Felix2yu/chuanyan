@@ -119,7 +119,7 @@ export interface MessageDetail extends MessageItem {
 
 export interface MessagePage {
   items: MessageItem[];
-  next_cursor: number;
+  next_cursor: string;
 }
 
 export interface ActionExecution {

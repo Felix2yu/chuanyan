@@ -15,7 +15,7 @@ export interface MessageQuery {
   tag?: string;
   pinned?: boolean | null;
   limit?: number;
-  cursor?: number;
+  cursor?: string;
 }
 
 function buildQuery(query: MessageQuery): string {

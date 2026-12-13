@@ -67,14 +67,14 @@ func TestScaleTenThousandMessages(t *testing.T) {
 
 	// 游标分页应无重复地遍历全部消息。
 	seen := make(map[string]struct{}, scaleMessageCount)
-	cursor := int64(0)
+	cursor := ""
 	for pages := 0; ; pages++ {
 		if pages > scaleMessageCount {
 			t.Fatal("分页出现死循环")
 		}
 		path := "/api/v1/messages?limit=200"
-		if cursor > 0 {
-			path += fmt.Sprintf("&cursor=%d", cursor)
+		if cursor != "" {
+			path += fmt.Sprintf("&cursor=%s", cursor)
 		}
 		recorder, env = doTokenJSON(t, handler, http.MethodGet, path)
 		var page messageListResponse
@@ -85,7 +85,7 @@ func TestScaleTenThousandMessages(t *testing.T) {
 			}
 			seen[item.ID] = struct{}{}
 		}
-		if page.NextCursor == 0 {
+		if page.NextCursor == "" {
 			break
 		}
 		cursor = page.NextCursor

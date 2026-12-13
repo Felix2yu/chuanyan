@@ -440,7 +440,18 @@ func messageFilterClauses(filter MessageFilter) ([]string, []any) {
 	return clauses, args
 }
 
-// QueryMessages 按条件查询当前消息投影，使用内部 seq 倒序游标分页。
+// encodeMessageCursor 把 (time, seq) 编码成单个 int64：高 32 位为秒级时间，低 32 位为自增序号。
+// 秒级时间在 2038 年前不超过 2^31，左移 32 位后仍落在 int64 正数范围内。
+// 采用复合键是为了让「全部主题」按消息时间全局倒序，同时在同一秒内用 seq 稳定排序。
+func encodeMessageCursor(msgTime, seq int64) int64 {
+	return (msgTime << 32) | (seq & 0xFFFFFFFF)
+}
+
+func decodeMessageCursor(cursor int64) (msgTime, seq int64) {
+	return int64(uint64(cursor) >> 32), cursor & 0xFFFFFFFF
+}
+
+// QueryMessages 按条件查询当前消息投影，按消息时间全局倒序、同秒内按 seq 倒序游标分页。
 func (s *Store) QueryMessages(ctx context.Context, filter MessageFilter) (*MessagePage, error) {
 	limit := filter.Limit
 	if limit <= 0 {
@@ -451,11 +462,12 @@ func (s *Store) QueryMessages(ctx context.Context, filter MessageFilter) (*Messa
 	}
 	clauses, args := messageFilterClauses(filter)
 	if filter.Cursor > 0 {
-		clauses = append(clauses, "m.seq < ?")
-		args = append(args, filter.Cursor)
+		cursorTime, cursorSeq := decodeMessageCursor(filter.Cursor)
+		clauses = append(clauses, "(m.time < ? OR (m.time = ? AND m.seq < ?))")
+		args = append(args, cursorTime, cursorTime, cursorSeq)
 	}
 	query := messageSelect + "\n\tWHERE " + strings.Join(clauses, " AND ") + `
-	ORDER BY m.seq DESC
+	ORDER BY m.time DESC, m.seq DESC
 	LIMIT ?`
 	args = append(args, limit+1)
 
@@ -477,7 +489,8 @@ func (s *Store) QueryMessages(ctx context.Context, filter MessageFilter) (*Messa
 	}
 	if len(page.Items) > limit {
 		page.Items = page.Items[:limit]
-		page.NextCursor = page.Items[limit-1].Seq
+		last := page.Items[limit-1]
+		page.NextCursor = encodeMessageCursor(last.Message.Time, last.Seq)
 	}
 	return page, nil
 }
@@ -489,7 +502,7 @@ func (s *Store) ExportMessages(ctx context.Context, filter MessageFilter, maxRow
 	}
 	clauses, args := messageFilterClauses(filter)
 	query := messageSelect + "\n\tWHERE " + strings.Join(clauses, " AND ") + `
-	ORDER BY m.seq DESC
+	ORDER BY m.time DESC, m.seq DESC
 	LIMIT ?`
 	args = append(args, maxRows)
 	rows, err := s.db.QueryContext(ctx, query, args...)

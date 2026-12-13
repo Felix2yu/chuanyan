@@ -59,7 +59,7 @@ func decodeData(t *testing.T, recorder *httptest.ResponseRecorder, env envelope,
 
 type messageListResponse struct {
 	Items      []messageView `json:"items"`
-	NextCursor int64         `json:"next_cursor"`
+	NextCursor string        `json:"next_cursor"`
 }
 
 func TestAdminOverviewTopicsAndDetail(t *testing.T) {
@@ -201,11 +201,11 @@ func TestAdminMessageFiltersPaginationAndState(t *testing.T) {
 
 	// 游标分页：逐页读取全部 5 条且不重复。
 	seen := map[string]bool{}
-	cursor := int64(0)
+	cursor := ""
 	for {
 		path := "/api/v1/messages?limit=2"
-		if cursor > 0 {
-			path += "&cursor=" + itoa(cursor)
+		if cursor != "" {
+			path += "&cursor=" + cursor
 		}
 		recorder, env = doJSON(t, handler, http.MethodGet, path, "", cookie, "")
 		var page messageListResponse
@@ -216,7 +216,7 @@ func TestAdminMessageFiltersPaginationAndState(t *testing.T) {
 			}
 			seen[item.ID] = true
 		}
-		if page.NextCursor == 0 {
+		if page.NextCursor == "" {
 			break
 		}
 		cursor = page.NextCursor

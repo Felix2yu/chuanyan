@@ -35,7 +35,7 @@ const pageSize = 40;
 export interface InboxListState {
   status: ListStatus;
   items: MessageItem[];
-  nextCursor: number;
+  nextCursor: string;
   pages: number;
   error: string;
 }
@@ -43,7 +43,7 @@ export interface InboxListState {
 const initialState: InboxListState = {
   status: "loading",
   items: [],
-  nextCursor: 0,
+  nextCursor: "",
   pages: 0,
   error: "",
 };
@@ -63,7 +63,7 @@ function filterKeyOf(filters: InboxFilters): string {
   ].join("\u0000");
 }
 
-function toQuery(filters: InboxFilters, cursor = 0) {
+function toQuery(filters: InboxFilters, cursor = "") {
   return {
     topic: filters.topic || undefined,
     q: filters.q || undefined,
@@ -114,7 +114,7 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
       setState((current) =>
         current.items.length
           ? { ...current, status: "ready", error: message }
-          : { status: "error", items: [], nextCursor: 0, pages: 0, error: message },
+          : { status: "error", items: [], nextCursor: "", pages: 0, error: message },
       );
     }
   }, []);

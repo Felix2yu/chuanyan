@@ -479,3 +479,111 @@ func TestExportMessagesRespectsFilters(t *testing.T) {
 		t.Fatalf("导出上限失效: err=%v len=%d", err, len(limited))
 	}
 }
+
+// TestQueryMessagesOrdersByTimeAcrossTopics 验证「全部主题」按消息时间全局倒序，
+// 而不是按插入顺序（seq）——ntfy 历史导入按主题分组写入时两者会不一致。
+func TestQueryMessagesOrdersByTimeAcrossTopics(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	base := time.Now().Unix() - 100000
+
+	// 插入顺序（seq）：A-old1, A-old2, A-old3, B-new, A-new。
+	// 时间顺序：B-new(base+500) > A-new(base+400) > A-old3 > A-old2 > A-old1。
+	records := []struct {
+		id, topic string
+		time      int64
+	}{
+		{"orderA1", "alpha", base + 100},
+		{"orderA2", "alpha", base + 200},
+		{"orderA3", "alpha", base + 300},
+		{"orderB1", "beta", base + 500},
+		{"orderA4", "alpha", base + 400},
+	}
+	for _, rec := range records {
+		if err := st.PublishMessage(ctx, MessageRecord{
+			ID: rec.id, Topic: rec.topic, SequenceID: rec.id, Event: model.EventMessage,
+			Time: rec.time, Body: "x", Priority: 3,
+		}); err != nil {
+			t.Fatalf("发布 %s 失败: %v", rec.id, err)
+		}
+	}
+
+	page, err := st.QueryMessages(ctx, MessageFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("查询失败: %v", err)
+	}
+	want := []string{"orderB1", "orderA4", "orderA3", "orderA2", "orderA1"}
+	got := messageIDs(page.Items)
+	if len(got) != len(want) {
+		t.Fatalf("结果条数 = %d，期望 %d：%v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("按时间倒序结果 = %v，期望 %v", got, want)
+		}
+	}
+
+	// 复合游标分页：每页 2 条，遍历应无重复、无遗漏，且保持时间倒序。
+	seen := make([]string, 0, len(want))
+	var cursor int64
+	for {
+		p, err := st.QueryMessages(ctx, MessageFilter{Limit: 2, Cursor: cursor})
+		if err != nil {
+			t.Fatalf("分页查询失败: %v", err)
+		}
+		for _, item := range p.Items {
+			seen = append(seen, item.Message.ID)
+		}
+		if p.NextCursor == 0 {
+			break
+		}
+		cursor = p.NextCursor
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("分页共返回 %d 条，期望 %d：%v", len(seen), len(want), seen)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("分页顺序 = %v，期望 %v", seen, want)
+		}
+	}
+}
+
+// TestQueryMessagesSameSecondUsesSeq 验证同一秒内按 seq 倒序，游标不丢同秒消息。
+func TestQueryMessagesSameSecondUsesSeq(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Now().Unix()
+	for _, id := range []string{"secA", "secB", "secC"} {
+		if err := st.PublishMessage(ctx, MessageRecord{
+			ID: id, Topic: "same", SequenceID: id, Event: model.EventMessage,
+			Time: now, Body: "x", Priority: 3,
+		}); err != nil {
+			t.Fatalf("发布 %s 失败: %v", id, err)
+		}
+	}
+	seen := make([]string, 0, 3)
+	var cursor int64
+	for {
+		p, err := st.QueryMessages(ctx, MessageFilter{Limit: 1, Cursor: cursor})
+		if err != nil {
+			t.Fatalf("分页查询失败: %v", err)
+		}
+		for _, item := range p.Items {
+			seen = append(seen, item.Message.ID)
+		}
+		if p.NextCursor == 0 {
+			break
+		}
+		cursor = p.NextCursor
+	}
+	want := []string{"secC", "secB", "secA"}
+	if len(seen) != 3 {
+		t.Fatalf("同秒分页条数 = %d，期望 3：%v", len(seen), seen)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("同秒倒序 = %v，期望 %v", seen, want)
+		}
+	}
+}
