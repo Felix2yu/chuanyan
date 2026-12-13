@@ -350,7 +350,6 @@ export function SettingsPage() {
                   <span className="mono eyebrow">{t("settings.runtime.globalRetention")}</span>
                   <h3>{t("settings.runtime.globalRetentionTitle")}</h3>
                 </div>
-                <span className="badge">{t("settings.runtime.writable")}</span>
               </div>
               <div className="segmented" role="tablist" aria-label={t("settings.runtime.modeAria")}>
                 <button
@@ -429,7 +428,6 @@ export function SettingsPage() {
             <div className="env-list">
               <div className="env-list-head">
                 <span className="mono eyebrow">{t("settings.runtime.environment")}</span>
-                <span className="badge">{t("settings.runtime.readonly")}</span>
               </div>
               {runtimeLoading && !settings ? (
                 <p className="field-hint">{t("settings.runtime.loadingEnv")}</p>
@@ -442,7 +440,6 @@ export function SettingsPage() {
                     </div>
                     <div className="env-item-value">
                       <span>{item.value}</span>
-                      <span className="mono env-readonly">{t("settings.runtime.readonly")}</span>
                     </div>
                   </div>
                 ))

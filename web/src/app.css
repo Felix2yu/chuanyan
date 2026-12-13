@@ -633,14 +633,6 @@ pre {
   font-size: calc(10px * var(--type-scale, 1));
 }
 
-.sidebar-bottom .language-switch {
-  display: flex;
-}
-
-.sidebar-bottom .language-switch .language-option {
-  flex: 1;
-}
-
 .language-row {
   display: flex;
   align-items: center;
@@ -997,6 +989,11 @@ pre {
   max-width: 1180px;
   margin: 0 auto;
   animation: rise 0.24s var(--ease);
+}
+
+/* 收件箱是三栏阅读界面，需要占满可用宽度，避免正文被窄栏挤压。 */
+.route-frame-wide {
+  max-width: none;
 }
 
 .mobile-nav {
@@ -2310,7 +2307,7 @@ pre {
 }
 
 .inbox-body.has-detail {
-  grid-template-columns: 200px minmax(0, 1fr) 396px;
+  grid-template-columns: 220px minmax(0, 1fr) minmax(460px, 0.7fr);
 }
 
 /* 主题导航 */
@@ -3501,9 +3498,9 @@ pre {
 
 /* ---------- 响应式 ---------- */
 
-@media (max-width: 1360px) {
+@media (max-width: 1600px) {
   .inbox-body.has-detail {
-    grid-template-columns: 196px minmax(0, 1fr);
+    grid-template-columns: 220px minmax(0, 1fr);
   }
 
   .detail-pane {
@@ -4828,15 +4825,6 @@ pre {
   gap: 8px;
   flex: none;
   font-size: calc(12px * var(--type-scale, 1));
-}
-
-.env-readonly {
-  padding: 2px 5px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  color: var(--muted);
-  font-size: calc(8px * var(--type-scale, 1));
-  letter-spacing: 0.1em;
 }
 
 .maintenance-head {

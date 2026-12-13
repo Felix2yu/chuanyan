@@ -117,8 +117,6 @@ function AppFrame() {
             <span>{t(healthLabels[health])}</span>
           </div>
 
-          <LanguageSwitch compact />
-
           <div className="user-card">
             <span className="avatar" aria-hidden="true">
               {initial}
@@ -187,7 +185,10 @@ function AppFrame() {
         </header>
 
         <main id="main" className="app-content">
-          <div className="route-frame" key={location.pathname}>
+          <div
+            className={`route-frame${location.pathname === "/inbox" ? " route-frame-wide" : ""}`}
+            key={location.pathname}
+          >
             <Outlet />
           </div>
         </main>

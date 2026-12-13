@@ -667,8 +667,7 @@ const zh = {
 
   "settings.eyebrow": "系统",
   "settings.title": "设置",
-  "settings.description":
-    "外观、账户、运行时保留策略与服务维护状态。环境变量项只读展示，不会伪装成可写。",
+  "settings.description": "外观、账户、运行时保留策略与服务维护状态。",
   "settings.appearance": "界面",
   "settings.appearance.title": "外观",
   "settings.appearance.body": "默认跟随系统；切换后会记住选择，并在页面加载前应用。",
@@ -706,11 +705,10 @@ const zh = {
   "settings.runtime": "策略",
   "settings.runtime.title": "运行时设置",
   "settings.runtime.body":
-    "全局保留策略可以在这里修改；正文、附件上限与清理间隔来自环境变量，只读展示。",
+    "全局保留策略可以在这里修改；正文、附件上限与清理间隔来自环境变量。",
   "settings.runtime.loadFailed": "读取运行设置失败",
   "settings.runtime.globalRetention": "保留策略",
   "settings.runtime.globalRetentionTitle": "全局保留",
-  "settings.runtime.writable": "可写",
   "settings.runtime.modeAria": "全局保留模式",
   "settings.runtime.forever": "永久保留",
   "settings.runtime.duration": "指定时长",
@@ -721,10 +719,8 @@ const zh = {
   "settings.runtime.save": "保存全局保留",
   "settings.runtime.saving": "保存中…",
   "settings.runtime.environment": "环境变量",
-  "settings.runtime.readonly": "只读",
   "settings.runtime.loadingEnv": "正在读取环境配置…",
-  "settings.runtime.envHint":
-    "这些值来自启动环境变量，修改需要重启服务；页面不会提供可编辑输入框。",
+  "settings.runtime.envHint": "这些值来自启动环境变量，修改需要重启服务。",
   "settings.runtime.maxMessage": "单条正文上限",
   "settings.runtime.maxAttachment": "单个附件上限",
   "settings.runtime.maxTotal": "附件总占用上限",
@@ -1492,8 +1488,7 @@ const en: Record<MessageKey, string> = {
 
   "settings.eyebrow": "SETTINGS",
   "settings.title": "Settings",
-  "settings.description":
-    "Appearance, account, runtime retention and service maintenance. Environment values are shown read-only and never pretend to be editable.",
+  "settings.description": "Appearance, account, runtime retention and service maintenance.",
   "settings.appearance": "APPEARANCE",
   "settings.appearance.title": "Appearance",
   "settings.appearance.body":
@@ -1536,11 +1531,10 @@ const en: Record<MessageKey, string> = {
   "settings.runtime": "RUNTIME",
   "settings.runtime.title": "Runtime settings",
   "settings.runtime.body":
-    "Global retention can be changed here. Body and attachment limits and the cleanup interval come from environment variables and are read-only.",
+    "Global retention can be changed here. Body and attachment limits and the cleanup interval come from environment variables.",
   "settings.runtime.loadFailed": "Failed to load runtime settings",
   "settings.runtime.globalRetention": "GLOBAL RETENTION",
   "settings.runtime.globalRetentionTitle": "Global retention",
-  "settings.runtime.writable": "Writable",
   "settings.runtime.modeAria": "Global retention mode",
   "settings.runtime.forever": "Keep forever",
   "settings.runtime.duration": "Custom duration",
@@ -1551,10 +1545,9 @@ const en: Record<MessageKey, string> = {
   "settings.runtime.save": "Save global retention",
   "settings.runtime.saving": "Saving…",
   "settings.runtime.environment": "ENVIRONMENT",
-  "settings.runtime.readonly": "Read-only",
   "settings.runtime.loadingEnv": "Loading environment configuration…",
   "settings.runtime.envHint":
-    "These values come from startup environment variables and require a service restart to change. The page offers no editable inputs.",
+    "These values come from startup environment variables and require a service restart to change.",
   "settings.runtime.maxMessage": "Max body size",
   "settings.runtime.maxAttachment": "Max attachment size",
   "settings.runtime.maxTotal": "Total attachment quota",
