@@ -52,6 +52,8 @@ type MessageRecord struct {
 	IdempotencyKey string
 	// ExpirePreviousAt 用于 state：把被覆盖的上一版设为该到期时间，保持历史可回收。
 	ExpirePreviousAt *int64
+	// ReadAt 仅用于历史导入：非空时把该消息标记为已读。
+	ReadAt *int64
 }
 
 // CurrentMessage 是某个逻辑消息的当前投影及单用户状态。

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/Felix2yu/chuanyan/internal/buildinfo"
 	"github.com/Felix2yu/chuanyan/internal/config"
 	"github.com/Felix2yu/chuanyan/internal/discovery"
+	"github.com/Felix2yu/chuanyan/internal/ntfyimport"
 )
 
 func main() {
@@ -110,6 +112,49 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 历史迁移在装载应用前完成：直接写目标库，不启动 HTTP 服务。
+	if len(os.Args) > 1 && os.Args[1] == "import" {
+		if len(os.Args) < 3 || os.Args[2] != "ntfy" {
+			logger.Error("用法：chuanyan import ntfy --cache <cache.db> [--attachments <dir>] [--data-dir <dir>] [--dry-run]")
+			os.Exit(2)
+		}
+		flags := flag.NewFlagSet("import ntfy", flag.ContinueOnError)
+		flags.SetOutput(os.Stderr)
+		cachePath := flags.String("cache", "", "ntfy cache.db 副本路径（必填）")
+		attachmentsDir := flags.String("attachments", "", "ntfy attachment-cache-dir 路径")
+		dataDir := flags.String("data-dir", "", "传言数据目录，默认取 CHUANYAN_DATA_DIR")
+		baseURL := flags.String("base-url", "", "附件下载地址前缀，默认取 CHUANYAN_BASE_URL")
+		topics := flags.String("topics", "", "只导入这些主题，逗号分隔")
+		markRead := flags.Bool("mark-read", false, "把导入的消息标记为已读")
+		dryRun := flags.Bool("dry-run", false, "只统计，不写入任何数据")
+		if err := flags.Parse(os.Args[3:]); err != nil {
+			os.Exit(2)
+		}
+		if *dataDir != "" {
+			cfg.DataDir = *dataDir
+		}
+		if *baseURL != "" {
+			cfg.BaseURL = *baseURL
+		}
+		opts := ntfyimport.Options{
+			CachePath:      *cachePath,
+			AttachmentsDir: *attachmentsDir,
+			DataDir:        cfg.DataDir,
+			BaseURL:        cfg.BaseURL,
+			Topics:         splitList(*topics),
+			MarkRead:       *markRead,
+			DryRun:         *dryRun,
+			Progress:       os.Stderr,
+		}
+		report, err := ntfyimport.Run(ctx, opts)
+		if err != nil {
+			logger.Error("导入失败", "err", err)
+			os.Exit(1)
+		}
+		fmt.Print(report.Summary())
+		return
+	}
+
 	application, err := app.New(ctx, cfg, logger)
 	if err != nil {
 		logger.Error("启动失败", "err", err)
@@ -119,4 +164,16 @@ func main() {
 		logger.Error("运行失败", "err", err)
 		os.Exit(1)
 	}
+}
+
+// splitList 解析逗号分隔的参数，忽略空项与首尾空白。
+func splitList(value string) []string {
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
 }

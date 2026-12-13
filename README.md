@@ -71,6 +71,48 @@ $CHUANYAN_DATA_DIR/
 - 重启恢复：SQLite 与附件先落盘再广播，正常停机或异常重启后均以数据库为准；待投递任务会从 `deliveries` 恢复。
 - 同一 `sequence_id` 的重发不会复活已删除消息；删除接口幂等，重复删除返回成功。
 
+## 从 ntfy 迁移历史
+
+传言不支持订阅式回放，历史迁移走离线导入：直接读 ntfy 的缓存库，把消息、序列关系与附件整体写入传言，保留原始时间戳。导入在装载应用之前执行，不启动 HTTP 服务。
+
+```bash
+# 1. 取一份在线一致性快照（服务可不停）
+sqlite3 /var/cache/ntfy/cache.db ".backup '/tmp/ntfy-cache.db'"
+
+# 2. 先试运行，确认主题与计数
+./bin/chuanyan import ntfy \
+  --cache /tmp/ntfy-cache.db \
+  --attachments /var/cache/ntfy/attachments \
+  --base-url https://notify.example.com \
+  --dry-run
+
+# 3. 正式导入（建议先停掉 chuanyan 进程，或先 backup 兜底）
+./bin/chuanyan import ntfy \
+  --cache /tmp/ntfy-cache.db \
+  --attachments /var/cache/ntfy/attachments \
+  --base-url https://notify.example.com
+```
+
+| 参数 | 说明 |
+|---|---|
+| `--cache` | 必填，ntfy `cache.db` 的副本路径；以只读方式打开，不修改源库 |
+| `--attachments` | ntfy 的 `attachment-cache-dir`；省略表示源端没有本地附件 |
+| `--data-dir` | 传言数据目录，默认取 `CHUANYAN_DATA_DIR` |
+| `--base-url` | 附件下载地址前缀，默认取 `CHUANYAN_BASE_URL`；都为空时写入相对地址 `/file/<key>` |
+| `--topics` | 只导入指定主题，逗号分隔；省略为全量 |
+| `--mark-read` | 把导入的消息标记为已读（默认保持未读） |
+| `--dry-run` | 只统计，不写目标库、不落盘附件 |
+
+迁移约定：
+
+- 保留 `mid` 作为消息 ID（ntfy 的 12 位字母数字满足传言约束），`sequence_id`、原始时间、优先级、标签、`click`/`icon`、`content_type` 与动作一并还原，同一序列仍保持“后写覆盖前写”。
+- **不写入到期时间**：历史消息的 `expires_at` 一律为空，是否过期由所在主题的保留策略决定。若全局 `CHUANYAN_RETENTION_SECONDS` 非 0，请先把需要长期保留的主题设为 `forever`。
+- **丢弃控制事件**：`message_clear` / `message_delete` 不导入，避免清掉刚迁入的历史；未发布（`published=0`）的定时消息与不合法记录会跳过并计数。
+- 附件按 `<消息 ID>.<扩展名>` 落盘并计算 SHA-256，文本附件正文进入全文索引；源端已标记删除、文件缺失或使用 S3 后端的附件只导入消息本身。
+- `broadcast` 动作传言不支持，会被丢弃并计数；其余动作逐条校验，参数不合法同样丢弃。
+- ntfy 的 `sender`/`user` 没有对应概念，不导入；匿名 ntfy 没有已读状态，导入后统一为未读，可用 `--mark-read` 改变。
+- 导入按消息 ID 幂等：重复执行只会增加“重复跳过”计数，不会重复写消息或附件，中断后可直接重跑。
+
 ## 出站 Webhook 签名（接收端约定）
 
 规则配置签名密钥后，每次 Webhook 请求都会附带以下两个请求头，用于接收端验证来源与完整性：
