@@ -326,6 +326,68 @@ func TestHubEventsDefaultIsLiveOnly(t *testing.T) {
 	}
 }
 
+// 订阅端要能收到状态控制事件：历史 /messages 只含普通消息，这些事件只存在于实时流。
+func TestHubEventsForwardStateChanges(t *testing.T) {
+	handler, _ := newAuthHandler(t)
+	cookie := login(t, handler)
+	token := createTokenFor(t, handler, cookie, "state-app", []string{"publish", "subscribe"}, []string{"state-topic"})
+
+	published := decodeHubMessage(t, hubRequest(t, handler, http.MethodPost,
+		"/api/v1/hub/topics/state-topic/messages", token, `{"message":"x"}`, nil))
+	id, _ := published["id"].(string)
+
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/hub/topics/state-topic/events", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+
+	data := make(chan string, 8)
+	go func() {
+		scanner := bufio.NewScanner(response.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "data: ") {
+				data <- strings.TrimPrefix(line, "data: ")
+			}
+		}
+	}()
+	select {
+	case <-data: // open
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 open 事件超时")
+	}
+
+	for _, action := range []string{"read", "unread"} {
+		body := `{"read":true}`
+		if action == "unread" {
+			body = `{"read":false}`
+		}
+		recorder := hubRequest(t, handler, http.MethodPut, "/api/v1/messages/"+id+"/read", testAdminToken, body, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("标记 %s 失败: %d %s", action, recorder.Code, recorder.Body.String())
+		}
+		select {
+		case payload := <-data:
+			want := `"event":"message_clear"`
+			if action == "unread" {
+				want = `"event":"message_unread"`
+			}
+			if !strings.Contains(payload, want) {
+				t.Fatalf("%s 应推送 %s，实际 %s", action, want, payload)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("等待 %s 事件超时", action)
+		}
+	}
+}
+
 func TestHubStateSnapshot(t *testing.T) {
 	handler, _ := newAuthHandler(t)
 	cookie := login(t, handler)

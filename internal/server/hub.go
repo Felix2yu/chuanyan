@@ -501,7 +501,9 @@ func (s *Server) handleHubEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		flusher.Flush()
-		s.hubProgress.advance(topic, connID, seq)
+		if seq > 0 {
+			s.hubProgress.advance(topic, connID, seq)
+		}
 		return true
 	}
 
@@ -526,12 +528,20 @@ func (s *Server) handleHubEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			// 控制事件（已读/删除/清理）不属于中枢消息。
-			if msg.Event != model.EventMessage {
+			// 普通消息与状态控制事件都要推：控制事件自带语义（已读 / 取消已读 / 钉住 /
+			// 归档 / 删除），订阅端据此就地更新，不必回查。历史 `/messages` 只含普通消息，
+			// 所以这些事件只存在于实时流里。
+			if msg.Event == model.EventMessage {
+				if !writeMessage(msg.ForJSON(), msg.ID, msg.Seq) {
+					return
+				}
 				continue
 			}
-			if !writeMessage(msg.ForJSON(), msg.ID, msg.Seq) {
-				return
+			if msg.IsControl() {
+				// 控制事件没有中枢序号（它是广播，不是可续传的消息），不能推进消费进度。
+				if !writeMessage(msg.ForJSON(), "", 0) {
+					return
+				}
 			}
 		case <-ticker.C:
 			refreshDeadline()

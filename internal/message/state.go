@@ -21,10 +21,14 @@ func (s *Service) SetRead(ctx context.Context, topic, sequenceID string, read bo
 		return nil, err
 	}
 	if record == nil {
-		// 标记未读不写控制事件；补一条变更通知，其它标签页才能同步。
+		// 状态没变化也要通知其它标签页，但事件语义要如实：已读发 clear，取消已读发 unread。
+		event := model.EventUnread
+		if read {
+			event = model.EventClear
+		}
 		s.broadcast(model.Message{
 			ID:         model.NewID(),
-			Event:      model.EventClear,
+			Event:      event,
 			Topic:      topic,
 			SequenceID: sequenceID,
 			Time:       s.now().Unix(),
@@ -67,8 +71,21 @@ func (s *Service) MarkAllRead(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if len(records) > 0 {
-		// 主题各不相同，发一条全局变更通知即可让页面重新拉取。
-		s.broadcast(model.Message{ID: model.NewID(), Event: model.EventClear, Time: s.now().Unix()})
+		// 按主题各发一条：订阅端按主题过滤，全局一条空 topic 的事件到不了它们。
+		now := s.now().Unix()
+		seen := make(map[string]struct{}, len(records))
+		for _, record := range records {
+			if _, ok := seen[record.Topic]; ok {
+				continue
+			}
+			seen[record.Topic] = struct{}{}
+			s.broadcast(model.Message{
+				ID:    model.NewID(),
+				Event: model.EventClear,
+				Topic: record.Topic,
+				Time:  now,
+			})
+		}
 	}
 	return len(records), nil
 }
@@ -85,9 +102,14 @@ func (s *Service) SetPinned(ctx context.Context, topic, sequenceID string, pinne
 	if err := s.store.SetPinned(ctx, topic, sequenceID, pinned, s.now().Unix(), global); err != nil {
 		return err
 	}
+	state := model.StateUnpinned
+	if pinned {
+		state = model.StatePinned
+	}
 	s.broadcast(model.Message{
 		ID:         model.NewID(),
-		Event:      model.EventClear,
+		Event:      model.EventUpdate,
+		State:      state,
 		Topic:      topic,
 		SequenceID: sequenceID,
 		Time:       s.now().Unix(),
@@ -103,9 +125,14 @@ func (s *Service) SetArchived(ctx context.Context, topic, sequenceID string, arc
 	if err := s.store.SetArchived(ctx, topic, sequenceID, archived, s.now().Unix()); err != nil {
 		return err
 	}
+	state := model.StateUnarchived
+	if archived {
+		state = model.StateArchived
+	}
 	s.broadcast(model.Message{
 		ID:         model.NewID(),
-		Event:      model.EventClear,
+		Event:      model.EventUpdate,
+		State:      state,
 		Topic:      topic,
 		SequenceID: sequenceID,
 		Time:       s.now().Unix(),

@@ -473,7 +473,7 @@ func (s *Server) handleSetMessageArchived(w http.ResponseWriter, r *http.Request
 }
 
 // handleBatchMessages 对一组消息执行同一动作；逐条应用并汇总结果。
-func (s *Server) handleBatchMessages(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+func (s *Server) handleBatchMessages(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
 	var request struct {
 		IDs    []string `json:"ids"`
 		Action string   `json:"action"`
@@ -493,7 +493,14 @@ func (s *Server) handleBatchMessages(w http.ResponseWriter, r *http.Request, _ *
 		return
 	}
 
-	updated, failed := 0, 0
+	// 已读/取消已读对订阅者开放（按主题校验）；其余动作只给管理员。
+	readAction := request.Action == "read" || request.Action == "unread"
+	if !readAction && !identity.IsAdmin {
+		writeError(w, http.StatusForbidden, "forbidden", "需要管理员权限")
+		return
+	}
+
+	updated, failed, forbidden := 0, 0, 0
 	seen := make(map[string]bool, len(request.IDs))
 	for _, id := range request.IDs {
 		if !model.ValidMessageID(id) || seen[id] {
@@ -504,6 +511,11 @@ func (s *Server) handleBatchMessages(w http.ResponseWriter, r *http.Request, _ *
 		topic, sequenceID, err := s.store.MessageTarget(r.Context(), id)
 		if err != nil {
 			failed++
+			continue
+		}
+		if readAction && !canMarkRead(identity, topic) {
+			failed++
+			forbidden++
 			continue
 		}
 		var opErr error
@@ -528,6 +540,11 @@ func (s *Server) handleBatchMessages(w http.ResponseWriter, r *http.Request, _ *
 			continue
 		}
 		updated++
+	}
+	// 整批都被主题范围挡下时如实回 403：客户端据此降级为「仅本地已读」，而不是以为同步成功。
+	if updated == 0 && failed == forbidden && forbidden > 0 {
+		writeError(w, http.StatusForbidden, "forbidden", "令牌不能改写这些主题的已读状态")
+		return
 	}
 	writeData(w, http.StatusOK, map[string]any{"updated": updated, "failed": failed})
 }
@@ -697,7 +714,19 @@ func (s *Server) messageTarget(w http.ResponseWriter, r *http.Request, id string
 	return topic, sequenceID, true
 }
 
-func (s *Server) handleSetMessageRead(w http.ResponseWriter, r *http.Request, _ *auth.Identity) {
+// canMarkRead 判断身份能否改写某主题的已读状态：管理员，或持有 subscribe 且主题在令牌范围内。
+// 已读是消费侧动作，与"管理"无关；消息状态在服务端是全局一份，所以仍按主题授权。
+func canMarkRead(identity *auth.Identity, topic string) bool {
+	if identity == nil {
+		return false
+	}
+	if identity.IsAdmin {
+		return true
+	}
+	return identity.Can(auth.PermissionSubscribe) && identity.CanTopic(topic)
+}
+
+func (s *Server) handleSetMessageRead(w http.ResponseWriter, r *http.Request, identity *auth.Identity) {
 	var request struct {
 		Read *bool `json:"read"`
 	}
@@ -708,6 +737,10 @@ func (s *Server) handleSetMessageRead(w http.ResponseWriter, r *http.Request, _ 
 	id := r.PathValue("id")
 	topic, sequenceID, ok := s.messageTarget(w, r, id)
 	if !ok {
+		return
+	}
+	if !canMarkRead(identity, topic) {
+		writeError(w, http.StatusForbidden, "forbidden", "令牌不能改写该主题的已读状态")
 		return
 	}
 	if _, err := s.message.SetRead(r.Context(), topic, sequenceID, *request.Read); err != nil {

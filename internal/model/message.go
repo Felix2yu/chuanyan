@@ -2,13 +2,27 @@
 package model
 
 // 事件类型用于区分普通消息与管理端控制事件。
+// 每种状态变更都有独立事件名：控制事件自描述，订阅端不必回查就能知道发生了什么
+// （历史上钉住、归档、取消已读都借用 message_clear，导致订阅端一律当成"已读"）。
 const (
 	// EventMessage 表示一条普通消息。
 	EventMessage = "message"
-	// EventClear 表示已读/清除控制事件。
+	// EventClear 表示已读（含整主题已读、过期清除）。
 	EventClear = "message_clear"
+	// EventUnread 表示取消已读。
+	EventUnread = "message_unread"
+	// EventUpdate 表示钉住/归档等元数据变更，具体字段见 Message.State。
+	EventUpdate = "message_update"
 	// EventDelete 表示删除控制事件。
 	EventDelete = "message_delete"
+)
+
+// Message.State 的取值，只在 EventUpdate 中携带。
+const (
+	StatePinned     = "pinned"
+	StateUnpinned   = "unpinned"
+	StateArchived   = "archived"
+	StateUnarchived = "unarchived"
 )
 
 // ContentTypeMarkdown 是 Markdown 正文的内容类型。
@@ -67,6 +81,8 @@ type Message struct {
 	Time          int64       `json:"time"`
 	Expires       int64       `json:"expires,omitempty"`
 	Event         string      `json:"event"`
+	// State 只在 EventUpdate 中携带，说明这次变更的是哪个标志。
+	State         string      `json:"state,omitempty"`
 	Topic         string      `json:"topic"`
 	Title         string      `json:"title,omitempty"`
 	Message       string      `json:"message,omitempty"`
@@ -91,5 +107,9 @@ func (m Message) ForJSON() Message {
 
 // IsControl 判断是否为控制事件。
 func (m Message) IsControl() bool {
-	return m.Event == EventClear || m.Event == EventDelete
+	switch m.Event {
+	case EventClear, EventUnread, EventUpdate, EventDelete:
+		return true
+	}
+	return false
 }

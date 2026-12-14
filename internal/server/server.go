@@ -120,10 +120,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/topics/{name}/clear", s.authed("", true, s.handleClearTopic))
 	mux.HandleFunc("GET /api/v1/messages", s.authed("", true, s.handleListMessages))
 	mux.HandleFunc("GET /api/v1/messages/{id}", s.authed("", true, s.handleGetMessage))
-	mux.HandleFunc("PUT /api/v1/messages/{id}/read", s.authed("", true, s.handleSetMessageRead))
+	// 已读是消费侧动作：持 subscribe 且主题在令牌范围内即可，不必是管理员。
+	// 钉住/归档/删除仍要管理员（见各 handler 内的校验）。
+	mux.HandleFunc("PUT /api/v1/messages/{id}/read", s.authed("", false, s.handleSetMessageRead))
 	mux.HandleFunc("POST /api/v1/messages/{id}/pin", s.authed("", true, s.handleSetMessagePinned))
 	mux.HandleFunc("PUT /api/v1/messages/{id}/archive", s.authed("", true, s.handleSetMessageArchived))
-	mux.HandleFunc("POST /api/v1/messages/batch", s.authed("", true, s.handleBatchMessages))
+	mux.HandleFunc("POST /api/v1/messages/batch", s.authed("", false, s.handleBatchMessages))
 	mux.HandleFunc("GET /api/v1/messages/export", s.authed("", true, s.handleExportMessages))
 	// 中枢面：应用令牌按 publish/subscribe 与主题模式访问。
 	mux.HandleFunc("POST /api/v1/hub/topics/{topic}/messages", s.handleHubPublish)
