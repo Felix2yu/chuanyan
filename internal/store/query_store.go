@@ -53,6 +53,9 @@ type MessageFilter struct {
 	Limit    int
 	// Cursor 使用内部自增 seq 倒序翻页；0 表示从最新开始。
 	Cursor int64
+	// Topics 限定主题集合，用于按令牌主题范围收窄查询；nil 表示不限制，
+	// 非 nil 且为空表示没有任何可见主题（结果必为空）。
+	Topics []string
 }
 
 // MessageListItem 是管理端消息列表项。
@@ -403,6 +406,19 @@ func messageFilterClauses(filter MessageFilter) ([]string, []any) {
 	if filter.Topic != "" {
 		clauses = append(clauses, "t.name = ?")
 		args = append(args, filter.Topic)
+	}
+	if filter.Topics != nil {
+		if len(filter.Topics) == 0 {
+			// 显式的空集合表示调用者看不到任何主题，直接短路成空结果。
+			clauses = append(clauses, "0")
+		} else {
+			placeholders := make([]string, len(filter.Topics))
+			for index, topic := range filter.Topics {
+				placeholders[index] = "?"
+				args = append(args, topic)
+			}
+			clauses = append(clauses, "t.name IN ("+strings.Join(placeholders, ", ")+")")
+		}
 	}
 	if filter.Query != "" {
 		if len([]rune(filter.Query)) >= 3 {

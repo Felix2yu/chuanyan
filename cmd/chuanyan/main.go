@@ -112,6 +112,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// mcp 只在 stdio 上转发 JSON-RPC：不打开数据库、不启动 HTTP，始终以运行中的服务为准。
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if code := runMCPCommand(ctx, os.Args[2:], logger); code != 0 {
+			os.Exit(code)
+		}
+		return
+	}
+
 	// 历史迁移在装载应用前完成：直接写目标库，不启动 HTTP 服务。
 	if len(os.Args) > 1 && os.Args[1] == "import" {
 		if len(os.Args) < 3 || os.Args[2] != "ntfy" {

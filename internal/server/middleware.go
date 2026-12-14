@@ -209,8 +209,8 @@ func (l *rateLimiter) pruneLocked(now time.Time) {
 // withIngressLimit 限制投递入口（非管理 API 的 POST）的请求速率。
 func (s *Server) withIngressLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 投递入口与中枢发布共用限流；其余管理 API 不受影响。
-		if r.Method != http.MethodPost || (isAPIPath(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/api/v1/hub/")) {
+		// 投递入口与中枢发布共用限流；其余管理 API 与 MCP 端点不受影响。
+		if r.Method != http.MethodPost || r.URL.Path == "/mcp" || (isAPIPath(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/api/v1/hub/")) {
 			next.ServeHTTP(w, r)
 			return
 		}

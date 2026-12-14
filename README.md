@@ -147,6 +147,21 @@ Go 接收端可直接使用 `github.com/Felix2yu/chuanyan/internal/bridge.Verify
 
 除 Apprise 投递入口外，应用之间可以用 `/api/v1/hub` 传递事件与状态：`kind=state` 的同一 `key` 后写覆盖前写（最新值常驻），读取接口按 `seq` 游标补拉，SSE 订阅默认只听实时、带 `since`/`Last-Event-ID` 才回放。管理员可用 `/api/v1/hub/stats` 查看每主题订阅数与消费滞后、`/api/v1/hub/apps` 查看由令牌推导的应用注册表。认证沿用应用令牌的 `publish`/`subscribe` 与主题模式。完整契约见 [docs/protocol.md](docs/protocol.md) 第 10 节；Go 客户端在 `apprise-go` 的 `hub` 包，Swift 参考实现见 [docs/clients/swift.md](docs/clients/swift.md)。`make hub-e2e` 会启动临时实例并跑通 fork 的中枢集成测试。
 
+## MCP 接入（AI 客户端）
+
+内置 MCP 服务端，让 AI 客户端直接收发传言的信号，而不是再写一层 HTTP 客户端：
+
+- **Streamable HTTP**：`POST /mcp`，应用令牌鉴权，不分配会话，可在反向代理后复用。
+- **stdio 桥接**：`chuanyan mcp --url http://127.0.0.1:8090` 把 stdin/stdout 上的 JSON-RPC 转发到运行中的服务，适合只支持 stdio 的客户端。
+- **能力**：发布消息、读取主题与收件箱、标记已读、归档、查看统计、创建主题；权限与主题范围完全沿用令牌配置。
+
+```bash
+claude mcp add --transport http chuanyan http://127.0.0.1:8090/mcp \
+  --header "Authorization: Bearer tk_你的应用令牌"
+```
+
+工具参数、协议版本协商、各客户端配置与安全边界见 [docs/mcp.md](docs/mcp.md)。
+
 ## 本机应用发现
 
 扫描只读取项目根附近的少量元数据文件（`README.md`、`go.mod`、`package.json`、Compose/配置文件、`.env*` 等），识别 `ntfy`、`apprise`、`webhook`、`notify`/`通知`/`告警` 信号，建议主题为 `app-<目录名>`。限制目录深度、单文件 256 KiB、每项目 60 个候选文件，最多返回 120 个应用；跳过隐藏目录、依赖目录与 `chuanyan` 自身。
@@ -182,6 +197,7 @@ curl --noproxy '*' http://127.0.0.1:8090/healthz
 - 附件下载地址优先使用 `CHUANYAN_BASE_URL`，未配置才回退请求 `Host`，避免 `Host` 头注入；`Content-Disposition` 同时给出 ASCII 回退与 RFC 5987 转义。
 - 管理 API 响应带 `Cache-Control: no-store`；带会话 Cookie 的写请求必须带 `Origin` 或 `Sec-Fetch-Site`，否则按跨站拒绝。
 - 投递入口按令牌或来源 IP 限流（默认 2 req/s、突发 40），超限返回 `429`；管理 API 不受该限流影响。
+- MCP 端点 `/mcp` 需应用令牌或管理员会话，校验 `Origin` 防 DNS 重绑定；不分配会话、不参与投递限流，工具能力受令牌权限与主题范围约束。
 - 管理员令牌可在设置页轮换：旧令牌与全部 Web 会话立即失效，新令牌只显示一次。
 - 访问日志只记录方法、路径、状态与耗时，不记录查询参数、正文、令牌或附件内容。
 

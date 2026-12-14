@@ -18,6 +18,7 @@ import (
 	"github.com/Felix2yu/chuanyan/internal/bridge"
 	"github.com/Felix2yu/chuanyan/internal/config"
 	"github.com/Felix2yu/chuanyan/internal/ingress"
+	"github.com/Felix2yu/chuanyan/internal/mcp"
 	"github.com/Felix2yu/chuanyan/internal/message"
 	"github.com/Felix2yu/chuanyan/internal/secret"
 	"github.com/Felix2yu/chuanyan/internal/static"
@@ -42,6 +43,7 @@ type Server struct {
 	cipher         *secret.Cipher
 	bridge         RuleBridge
 	httpClient     *http.Client
+	mcp            *mcp.HTTPHandler
 	logger         *slog.Logger
 	limiter        *loginLimiter
 	ingressLimiter *rateLimiter
@@ -86,6 +88,11 @@ func New(cfg config.Config, st *store.Store, authService *auth.Service, messageS
 		limiter:        newLoginLimiter(5, 5*time.Minute),
 		ingressLimiter: newRateLimiter(cfg.IngressRate, cfg.IngressBurst),
 		hubProgress:    newHubProgress(),
+		mcp: mcp.NewHTTPHandler(
+			mcp.New(st, messageService, cfg.RetentionSeconds,
+				mcp.WithLogger(logger), mcp.WithMaxMessageBytes(cfg.MaxMessageBytes)),
+			authService, logger,
+		),
 		httpClient: &http.Client{
 			Timeout: cfg.HTTPTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -155,11 +162,14 @@ func (s *Server) Handler() http.Handler {
 	ingressHandler.Register(mux)
 	files := ingressHandler.FileHandler()
 	mux.Handle("/", static.Handler())
-	// 健康检查与附件下载在 mux 之外处理：它们与投递路由的路径模式重叠。
+	// 健康检查、MCP 与附件下载在 mux 之外处理：它们与投递路由的路径模式重叠。
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/healthz":
 			s.handleHealth(w, r)
+		case r.URL.Path == "/mcp":
+			// MCP 单端点：方法、鉴权与跨站校验都由 mcp.HTTPHandler 负责。
+			s.mcp.ServeHTTP(w, r)
 		case strings.HasPrefix(r.URL.Path, "/file/"):
 			files.ServeHTTP(w, r)
 		case isAPIPath(r.URL.Path):

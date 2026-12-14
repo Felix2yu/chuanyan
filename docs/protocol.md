@@ -18,6 +18,9 @@
 | POST | `/{topic}` | 附件投递（原始字节 + query 元数据） | `internal/ingress/handler.go:54` |
 | GET | `/file/{key}` | 附件下载（需 `subscribe` + 主题授权） | `internal/ingress/handler.go:59-63` |
 | GET | `/healthz` | 探活，免鉴权 | `internal/server/server.go:340-355` |
+| POST | `/mcp` | MCP 端点（管理/集成面），不承载投递 | `internal/mcp/http.go` |
+
+`POST /mcp` 保留给 MCP，不再作为主题投递路由：若确有名为 `mcp` 的主题需要发附件，请改用 JSON 入口 `POST /` 并在正文中指定 `topic`。MCP 的鉴权、工具与协议版本见 [mcp.md](mcp.md)。
 
 `GET /{topic}` 及 `/{topic}/json|sse|ws|raw|publish|send|auth` 等 ntfy 订阅/状态端点**不是本契约的一部分**：除单段 `GET /{topic}`（与 SPA 路由同形，只能回退到页面）外，其余会返回 `501 {"error":"not_supported"}`；`PUT /{topic}` 同样返回 `501`。
 
@@ -282,6 +285,26 @@ Last-Event-ID: <message-id>
 - 语义为至少一次：订阅建立与回放之间存在极小窗口可能重复，客户端应按消息 ID 去重。
 - 服务端 30 秒心跳（`keepalive` 注释行）。慢消费者会被断开，依赖 `Last-Event-ID` 重连补齐。
 - 参考实现：`apprise-go` 的 `hub` 包（`Client.Subscribe` 自动带 `Last-Event-ID` 重连并按 ID 去重）。
+
+#### 控制事件
+
+所有帧的 SSE 帧名都是 `event: message`，真正的类型在 `data` 的 `event` 字段：
+
+| `event` | 含义 | 附带字段 |
+|---|---|---|
+| `message` | 普通消息（默认） | — |
+| `message_clear` | 已读，含整主题已读与过期清除 | `sequence_id` |
+| `message_unread` | 取消已读 | `sequence_id` |
+| `message_update` | 钉住 / 归档 | `state`：`pinned` / `unpinned` / `archived` / `unarchived` |
+| `message_delete` | 删除 | `sequence_id` |
+
+两条约束：
+
+- 控制事件的 `id:` 是新生成的**广播 ID**，`data` 里没有 `seq`。它**不能**用作
+  `Last-Event-ID`：服务端按 id 只在 `messages` 表里查序号，查不到就退化为「只推实时」，
+  断线窗口的消息会静默丢失。续传游标只能来自普通消息。
+- 控制事件不进 `/messages` 历史（该接口只返回 `event=message`）。断线期间错过的状态变更，
+  靠重新读取消息的 `read` / `read_at` / `pinned` / `archived` 字段对齐。
 
 ### 10.5 状态保留
 

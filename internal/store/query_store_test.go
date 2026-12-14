@@ -587,3 +587,35 @@ func TestQueryMessagesSameSecondUsesSeq(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryMessagesFiltersByTopicSet(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	publishFilterMessage(t, st, "msgT1", "app-a", "A", "one", 3, nil)
+	publishFilterMessage(t, st, "msgT2", "app-b", "B", "two", 3, nil)
+	publishFilterMessage(t, st, "msgT3", "ops", "C", "three", 3, nil)
+
+	page, err := st.QueryMessages(ctx, MessageFilter{Topics: []string{"app-a", "app-b"}})
+	if err != nil {
+		t.Fatalf("按主题集合查询失败: %v", err)
+	}
+	if ids := messageIDs(page.Items); len(ids) != 2 {
+		t.Fatalf("主题集合结果 = %v，期望 2 条", ids)
+	}
+
+	empty, err := st.QueryMessages(ctx, MessageFilter{Topics: []string{}})
+	if err != nil {
+		t.Fatalf("空主题集合查询失败: %v", err)
+	}
+	if len(empty.Items) != 0 {
+		t.Fatalf("空主题集合应返回空结果，实际 %d 条", len(empty.Items))
+	}
+
+	all, err := st.QueryMessages(ctx, MessageFilter{})
+	if err != nil {
+		t.Fatalf("无主题限制查询失败: %v", err)
+	}
+	if len(all.Items) != 3 {
+		t.Fatalf("无限制结果 = %d，期望 3", len(all.Items))
+	}
+}
