@@ -73,6 +73,8 @@ export function SettingsPage() {
   const healthInfo = healthCopy[health];
   const initial = user?.name?.trim().slice(0, 1).toUpperCase() || t("app.name").slice(0, 1).toUpperCase();
   const permissions = user?.permissions?.length ? user.permissions : ["admin"];
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
+  const mcpEndpoint = `${origin}/mcp`;
 
   const loadRuntime = useCallback(
     async (silent = false) => {
@@ -286,6 +288,47 @@ export function SettingsPage() {
               {t("settings.logout")}
             </button>
           </div>
+        </section>
+
+        <section className="panel mcp-panel">
+          <div className="panel-heading">
+            <span className="mono eyebrow">{t("settings.mcp")}</span>
+            <h2>{t("settings.mcp.title")}</h2>
+            <p>{t("settings.mcp.body")}</p>
+          </div>
+          <dl className="runtime-facts">
+            <div>
+              <dt>{t("settings.mcp.endpoint")}</dt>
+              <dd className="mono">{mcpEndpoint}</dd>
+            </div>
+            <div>
+              <dt>{t("settings.mcp.stdio")}</dt>
+              <dd className="mono">chuanyan mcp --url {origin}</dd>
+            </div>
+            <div>
+              <dt>{t("settings.mcp.permissions")}</dt>
+              <dd>{t("settings.mcp.permissionsValue")}</dd>
+            </div>
+          </dl>
+          <div className="account-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                void navigator.clipboard.writeText(mcpEndpoint).then(
+                  () => push(t("settings.mcp.copied"), "success"),
+                  () => push(t("settings.mcp.copyFailed"), "danger"),
+                );
+              }}
+            >
+              <CheckIcon size={16} />
+              {t("settings.mcp.copy")}
+            </button>
+            <Link to="/tokens" className="btn btn-secondary">
+              {t("settings.mcp.tokens")}
+            </Link>
+          </div>
+          <p className="field-hint">{t("settings.mcp.hint")}</p>
         </section>
 
         <section className="panel connection-panel">

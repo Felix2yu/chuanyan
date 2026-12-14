@@ -4936,6 +4936,12 @@ pre {
   text-align: right;
 }
 
+/* MCP 端点与命令较长，允许在任意位置折行，避免撑破设置面板。 */
+.mcp-panel .runtime-facts dd {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .health-inline.is-online {
   color: var(--positive);
 }
