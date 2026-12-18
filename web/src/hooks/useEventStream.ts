@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { apiRequest } from "../api/client";
+import { apiRequest } from '../api/client';
 
 export interface StreamEvent {
   event: string;
@@ -9,7 +9,7 @@ export interface StreamEvent {
   sequence_id?: string;
 }
 
-export type StreamStatus = "connecting" | "open" | "reconnecting" | "closed";
+export type StreamStatus = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
 export interface StreamHandlers {
   onEvent?: (event: StreamEvent) => void;
@@ -17,16 +17,20 @@ export interface StreamHandlers {
   onOpen?: (reconnected: boolean) => void;
 }
 
-const syncChannelName = "chuanyan.sync";
+const syncChannelName = 'chuanyan.sync';
 
 /**
  * 管理端事件流：只承载变更通知，收到后由页面重新拉取权威数据。
  * EventSource 自带重连，这里只把连接状态暴露给界面。
  */
 export function useEventStream(handlers: StreamHandlers): StreamStatus {
-  const [status, setStatus] = useState<StreamStatus>("connecting");
+  const [status, setStatus] = useState<StreamStatus>('connecting');
   const handlersRef = useRef(handlers);
-  handlersRef.current = handlers;
+  // 在 effect 中同步最新回调，避免渲染期写 ref（react-hooks/refs）。
+  // EventSource 回调只在提交后触发，届时 ref 已更新，读到的始终是最新引用。
+  useEffect(() => {
+    handlersRef.current = handlers;
+  });
 
   useEffect(() => {
     let source: EventSource | null = null;
@@ -35,14 +39,14 @@ export function useEventStream(handlers: StreamHandlers): StreamStatus {
     let lastProbe = 0;
 
     const connect = () => {
-      source = new EventSource("/api/v1/events");
-      source.addEventListener("open", () => {
+      source = new EventSource('/api/v1/events');
+      source.addEventListener('open', () => {
         if (stopped) return;
-        setStatus("open");
+        setStatus('open');
         handlersRef.current.onOpen?.(everOpened);
         everOpened = true;
       });
-      source.addEventListener("message", (event) => {
+      source.addEventListener('message', (event) => {
         if (stopped) return;
         try {
           const payload = JSON.parse((event as MessageEvent<string>).data) as StreamEvent;
@@ -51,15 +55,15 @@ export function useEventStream(handlers: StreamHandlers): StreamStatus {
           // 忽略无法解析的心跳或第三方事件。
         }
       });
-      source.addEventListener("error", () => {
+      source.addEventListener('error', () => {
         if (stopped) return;
-        setStatus(source?.readyState === EventSource.CLOSED ? "closed" : "reconnecting");
+        setStatus(source?.readyState === EventSource.CLOSED ? 'closed' : 'reconnecting');
         // EventSource 不暴露状态码；重新连接失败时轻探一次会话，
         // 401 会触发全局 unauthorized 事件跳到登录页。限频避免重连风暴。
         const now = Date.now();
         if (everOpened && now - lastProbe > 10_000) {
           lastProbe = now;
-          void apiRequest("/auth/me").catch(() => undefined);
+          void apiRequest('/auth/me').catch(() => undefined);
         }
       });
     };
@@ -86,11 +90,13 @@ interface SyncChannel {
  */
 export function useTabSync(onSync: () => void): (type: string) => void {
   const callbackRef = useRef(onSync);
-  callbackRef.current = onSync;
+  useEffect(() => {
+    callbackRef.current = onSync;
+  });
   const channelRef = useRef<SyncChannel | null>(null);
 
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
+    if (typeof BroadcastChannel === 'undefined') return;
     const channel = new BroadcastChannel(syncChannelName) as unknown as SyncChannel;
     channel.onmessage = () => callbackRef.current();
     channelRef.current = channel;
@@ -108,5 +114,5 @@ export function useTabSync(onSync: () => void): (type: string) => void {
 
 /** 通知外壳刷新概览统计；任何写操作后都应调用。 */
 export function notifyWorkspace(): void {
-  window.dispatchEvent(new Event("chuanyan:refresh"));
+  window.dispatchEvent(new Event('chuanyan:refresh'));
 }

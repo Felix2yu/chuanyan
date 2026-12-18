@@ -5,14 +5,14 @@ import {
   useEffect,
   useMemo,
   useState,
-  type ReactNode,
-} from "react";
+  type ReactNode
+} from 'react';
 
-export type ThemeMode = "system" | "light" | "dark";
-export type ThemeAccent = "ember" | "amber" | "teal" | "indigo";
-export type FontSize = "small" | "medium" | "large";
-export type FontFamily = "sans" | "serif";
-export type ResolvedTheme = "light" | "dark";
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type ThemeAccent = 'ember' | 'amber' | 'teal' | 'indigo';
+export type FontSize = 'small' | 'medium' | 'large';
+export type FontFamily = 'sans' | 'serif';
+export type ResolvedTheme = 'light' | 'dark';
 
 interface ThemeContextValue {
   mode: ThemeMode;
@@ -26,63 +26,63 @@ interface ThemeContextValue {
   setFontFamily: (family: FontFamily) => void;
 }
 
-const MODE_KEY = "chuanyan.theme.mode";
-const ACCENT_KEY = "chuanyan.theme.accent";
-const FONT_SIZE_KEY = "chuanyan.theme.fontSize";
-const FONT_FAMILY_KEY = "chuanyan.theme.fontFamily";
+const MODE_KEY = 'chuanyan.theme.mode';
+const ACCENT_KEY = 'chuanyan.theme.accent';
+const FONT_SIZE_KEY = 'chuanyan.theme.fontSize';
+const FONT_FAMILY_KEY = 'chuanyan.theme.fontFamily';
 
-const modes: ThemeMode[] = ["system", "light", "dark"];
-const accents: ThemeAccent[] = ["ember", "amber", "teal", "indigo"];
-const fontSizes: FontSize[] = ["small", "medium", "large"];
-const fontFamilies: FontFamily[] = ["sans", "serif"];
+const modes: ThemeMode[] = ['system', 'light', 'dark'];
+const accents: ThemeAccent[] = ['ember', 'amber', 'teal', 'indigo'];
+const fontSizes: FontSize[] = ['small', 'medium', 'large'];
+const fontFamilies: FontFamily[] = ['sans', 'serif'];
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function readMode(): ThemeMode {
   try {
     const value = localStorage.getItem(MODE_KEY) as ThemeMode | null;
-    return value && modes.includes(value) ? value : "system";
+    return value && modes.includes(value) ? value : 'system';
   } catch {
-    return "system";
+    return 'system';
   }
 }
 
 function readAccent(): ThemeAccent {
   try {
     const value = localStorage.getItem(ACCENT_KEY) as ThemeAccent | null;
-    return value && accents.includes(value) ? value : "ember";
+    return value && accents.includes(value) ? value : 'ember';
   } catch {
-    return "ember";
+    return 'ember';
   }
 }
 
 function readFontSize(): FontSize {
   try {
     const value = localStorage.getItem(FONT_SIZE_KEY) as FontSize | null;
-    return value && fontSizes.includes(value) ? value : "medium";
+    return value && fontSizes.includes(value) ? value : 'medium';
   } catch {
-    return "medium";
+    return 'medium';
   }
 }
 
 function readFontFamily(): FontFamily {
   try {
     const value = localStorage.getItem(FONT_FAMILY_KEY) as FontFamily | null;
-    return value && fontFamilies.includes(value) ? value : "sans";
+    return value && fontFamilies.includes(value) ? value : 'sans';
   } catch {
-    return "sans";
+    return 'sans';
   }
 }
 
 function prefersDark(): boolean {
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
 function applyTheme(
   resolved: ResolvedTheme,
   accent: ThemeAccent,
   fontSize: FontSize,
-  fontFamily: FontFamily,
+  fontFamily: FontFamily
 ) {
   const root = document.documentElement;
   root.dataset.theme = resolved;
@@ -92,7 +92,7 @@ function applyTheme(
   root.style.colorScheme = resolved;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute("content", resolved === "dark" ? "#101216" : "#f1ede4");
+    meta.setAttribute('content', resolved === 'dark' ? '#101216' : '#f1ede4');
   }
 }
 
@@ -103,13 +103,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [fontFamily, setFontFamilyState] = useState<FontFamily>(readFontFamily);
   const [systemDark, setSystemDark] = useState(prefersDark);
 
-  const resolved: ResolvedTheme = mode === "system" ? (systemDark ? "dark" : "light") : mode;
+  const resolved: ResolvedTheme = mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
 
   useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
     const handleChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
-    media.addEventListener("change", handleChange);
-    return () => media.removeEventListener("change", handleChange);
+    media.addEventListener('change', handleChange);
+    return () => media.removeEventListener('change', handleChange);
   }, []);
 
   useEffect(() => {
@@ -162,9 +162,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setMode,
       setAccent,
       setFontSize,
-      setFontFamily,
+      setFontFamily
     }),
-    [mode, accent, fontSize, fontFamily, resolved, setMode, setAccent, setFontSize, setFontFamily],
+    [mode, accent, fontSize, fontFamily, resolved, setMode, setAccent, setFontSize, setFontFamily]
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
@@ -173,7 +173,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 export function useTheme(): ThemeContextValue {
   const context = useContext(ThemeContext);
   if (!context) {
-    throw new Error("useTheme 必须在 ThemeProvider 内使用");
+    throw new Error('useTheme 必须在 ThemeProvider 内使用');
   }
   return context;
 }

@@ -1,26 +1,20 @@
-import { useState, type FormEvent } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from 'react';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 
-import { ApiError } from "../api/client";
-import { useAuth } from "../auth/AuthProvider";
-import { BootScreen, FatalScreen } from "../components/Feedback";
-import {
-  ArrowRightIcon,
-  EyeIcon,
-  EyeOffIcon,
-  ShieldIcon,
-  SignalMark,
-} from "../components/Icons";
-import { ThemeQuickToggle } from "../components/ThemeControls";
-import { useI18n } from "../i18n/I18nProvider";
-import { LanguageSwitch } from "../i18n/LanguageSwitch";
+import { ApiError } from '../api/client';
+import { useAuth } from '../auth/AuthProvider';
+import { BootScreen, FatalScreen } from '../components/Feedback';
+import { ArrowRightIcon, EyeIcon, EyeOffIcon, ShieldIcon, SignalMark } from '../components/Icons';
+import { ThemeQuickToggle } from '../components/ThemeControls';
+import { useI18n } from '../i18n/I18nProvider';
+import { LanguageSwitch } from '../i18n/LanguageSwitch';
 
 function resolveFrom(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from;
-  if (typeof from === "string" && from.startsWith("/") && !from.startsWith("//")) {
+  if (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//')) {
     return from;
   }
-  return "/inbox";
+  return '/inbox';
 }
 
 export function LoginPage() {
@@ -29,18 +23,18 @@ export function LoginPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const from = resolveFrom(location.state);
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState('');
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState('');
 
-  if (status === "loading") {
+  if (status === 'loading') {
     return <BootScreen />;
   }
-  if (status === "error") {
+  if (status === 'error') {
     return <FatalScreen message={sessionError} onRetry={retry} />;
   }
-  if (status === "authenticated") {
+  if (status === 'authenticated') {
     return <Navigate to={from} replace />;
   }
 
@@ -48,18 +42,16 @@ export function LoginPage() {
     event.preventDefault();
     const value = token.trim();
     if (!value) {
-      setError(t("login.tokenRequired"));
+      setError(t('login.tokenRequired'));
       return;
     }
     setSubmitting(true);
-    setError("");
+    setError('');
     try {
       await login(value);
       navigate(from, { replace: true });
     } catch (caught) {
-      setError(
-        caught instanceof ApiError ? caught.message : t("login.failed"),
-      );
+      setError(caught instanceof ApiError ? caught.message : t('login.failed'));
     } finally {
       setSubmitting(false);
     }
@@ -76,63 +68,63 @@ export function LoginPage() {
         <div className="brand brand--hero">
           <SignalMark />
           <div className="brand-copy">
-            <span className="brand-name">{t("app.name")}</span>
-            <span className="mono brand-sub">{t("brand.subtitle")}</span>
+            <span className="brand-name">{t('app.name')}</span>
+            <span className="mono brand-sub">{t('brand.subtitle')}</span>
           </div>
         </div>
 
         <div className="hero-copy">
-          <span className="mono eyebrow">{t("brand.tagline")}</span>
+          <span className="mono eyebrow">{t('brand.tagline')}</span>
           <h1>
-            {t("login.headlineA")}
+            {t('login.headlineA')}
             <br />
-            {t("login.headlineB")}
+            {t('login.headlineB')}
           </h1>
-          <p>{t("login.intro")}</p>
+          <p>{t('login.intro')}</p>
         </div>
 
         <ol className="hero-steps">
           <li>
             <span className="mono">01</span>
             <div>
-              <h3>{t("login.step1.title")}</h3>
-              <p>{t("login.step1.body")}</p>
+              <h3>{t('login.step1.title')}</h3>
+              <p>{t('login.step1.body')}</p>
             </div>
           </li>
           <li>
             <span className="mono">02</span>
             <div>
-              <h3>{t("login.step2.title")}</h3>
-              <p>{t("login.step2.body")}</p>
+              <h3>{t('login.step2.title')}</h3>
+              <p>{t('login.step2.body')}</p>
             </div>
           </li>
           <li>
             <span className="mono">03</span>
             <div>
-              <h3>{t("login.step3.title")}</h3>
-              <p>{t("login.step3.body")}</p>
+              <h3>{t('login.step3.title')}</h3>
+              <p>{t('login.step3.body')}</p>
             </div>
           </li>
         </ol>
 
-        <p className="mono login-foot">{t("login.foot")}</p>
+        <p className="mono login-foot">{t('login.foot')}</p>
       </section>
 
       <section className="login-panel">
         <div className="login-card">
-          <span className="mono eyebrow">{t("login.adminAccess")}</span>
-          <h2>{t("login.title")}</h2>
-          <p className="login-intro">{t("login.intro2")}</p>
+          <span className="mono eyebrow">{t('login.adminAccess')}</span>
+          <h2>{t('login.title')}</h2>
+          <p className="login-intro">{t('login.intro2')}</p>
 
           <form onSubmit={handleSubmit} className="login-form" noValidate>
             <label className="field-label" htmlFor="admin-token">
-              {t("login.tokenLabel")}
+              {t('login.tokenLabel')}
             </label>
             <div className="token-field">
               <input
                 id="admin-token"
                 name="token"
-                type={visible ? "text" : "password"}
+                type={visible ? 'text' : 'password'}
                 className="text-input"
                 value={token}
                 onChange={(event) => setToken(event.target.value)}
@@ -145,8 +137,8 @@ export function LoginPage() {
                 type="button"
                 className="icon-button token-visibility"
                 onClick={() => setVisible((current) => !current)}
-                aria-label={visible ? t("login.hideToken") : t("login.showToken")}
-                title={visible ? t("login.hideToken") : t("login.showToken")}
+                aria-label={visible ? t('login.hideToken') : t('login.showToken')}
+                title={visible ? t('login.hideToken') : t('login.showToken')}
               >
                 {visible ? <EyeOffIcon size={18} /> : <EyeIcon size={18} />}
               </button>
@@ -162,11 +154,11 @@ export function LoginPage() {
               {submitting ? (
                 <>
                   <span className="spinner" aria-hidden="true" />
-                  {t("login.verifying")}
+                  {t('login.verifying')}
                 </>
               ) : (
                 <>
-                  {t("login.submit")}
+                  {t('login.submit')}
                   <ArrowRightIcon size={17} />
                 </>
               )}
@@ -175,7 +167,7 @@ export function LoginPage() {
 
           <div className="login-note">
             <ShieldIcon size={17} />
-            <span>{t("login.note")}</span>
+            <span>{t('login.note')}</span>
           </div>
         </div>
       </section>

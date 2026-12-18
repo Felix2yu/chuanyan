@@ -1,25 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState } from 'react';
 
-import { publishTestMessage } from "../api/messages";
-import type { TopicSummary } from "../api/types";
-import { useI18n } from "../i18n/I18nProvider";
-import type { MessageKey } from "../i18n/messages";
-import { Dialog } from "./Dialog";
-import { SendIcon } from "./Icons";
+import { publishTestMessage } from '../api/messages';
+import type { TopicSummary } from '../api/types';
+import { useI18n } from '../i18n/I18nProvider';
+import type { MessageKey } from '../i18n/messages';
+import { Dialog } from './Dialog';
+import { SendIcon } from './Icons';
 
 const priorityKeys: Array<{ value: number; labelKey: MessageKey }> = [
-  { value: 1, labelKey: "priority.1" },
-  { value: 2, labelKey: "priority.2" },
-  { value: 3, labelKey: "priority.3" },
-  { value: 4, labelKey: "priority.4" },
-  { value: 5, labelKey: "priority.5" },
+  { value: 1, labelKey: 'priority.1' },
+  { value: 2, labelKey: 'priority.2' },
+  { value: 3, labelKey: 'priority.3' },
+  { value: 4, labelKey: 'priority.4' },
+  { value: 5, labelKey: 'priority.5' }
 ];
 
 export function TestMessageDialog({
   open,
   topics,
   onClose,
-  onSent,
+  onSent
 }: {
   open: boolean;
   topics: TopicSummary[];
@@ -27,28 +27,28 @@ export function TestMessageDialog({
   onSent: (topic: string) => void;
 }) {
   const { t } = useI18n();
-  const [topic, setTopic] = useState("test");
-  const [title, setTitle] = useState("");
-  const [message, setMessage] = useState("");
+  const [topic, setTopic] = useState('test');
+  const [title, setTitle] = useState('');
+  const [message, setMessage] = useState('');
   const [priority, setPriority] = useState(3);
-  const [tags, setTags] = useState("");
+  const [tags, setTags] = useState('');
   const [markdown, setMarkdown] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
-    setError("");
+    setError('');
   }, [open]);
 
   const submit = async () => {
-    setError("");
+    setError('');
     if (!topic.trim()) {
-      setError(t("test.topicRequired"));
+      setError(t('test.topicRequired'));
       return;
     }
     if (!message.trim()) {
-      setError(t("test.bodyRequired"));
+      setError(t('test.bodyRequired'));
       return;
     }
     setBusy(true);
@@ -62,14 +62,14 @@ export function TestMessageDialog({
           .split(/[,，\s]+/)
           .map((tag) => tag.trim())
           .filter(Boolean),
-        markdown,
+        markdown
       });
       onSent(topic.trim());
-      setMessage("");
-      setTitle("");
+      setMessage('');
+      setTitle('');
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("test.failed"));
+      setError(cause instanceof Error ? cause.message : t('test.failed'));
     } finally {
       setBusy(false);
     }
@@ -78,25 +78,30 @@ export function TestMessageDialog({
   return (
     <Dialog
       open={open}
-      eyebrow={t("test.eyebrow")}
-      title={t("test.title")}
-      description={t("test.description")}
+      eyebrow={t('test.eyebrow')}
+      title={t('test.title')}
+      description={t('test.description')}
       onClose={busy ? () => {} : onClose}
       footer={
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
-            {t("common.cancel")}
+            {t('common.cancel')}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => void submit()} disabled={busy}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void submit()}
+            disabled={busy}
+          >
             <SendIcon size={16} />
-            {busy ? t("test.sending") : t("test.send")}
+            {busy ? t('test.sending') : t('test.send')}
           </button>
         </>
       }
     >
       <div className="form-grid">
         <label className="field">
-          <span className="field-label">{t("test.topic")}</span>
+          <span className="field-label">{t('test.topic')}</span>
           <input
             className="input mono"
             list="publish-topic-options"
@@ -110,33 +115,33 @@ export function TestMessageDialog({
               <option key={item.name} value={item.name} />
             ))}
           </datalist>
-          <span className="field-hint">{t("test.topicHint")}</span>
+          <span className="field-hint">{t('test.topicHint')}</span>
         </label>
 
         <label className="field">
-          <span className="field-label">{t("test.titleLabel")}</span>
+          <span className="field-label">{t('test.titleLabel')}</span>
           <input
             className="input"
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            placeholder={t("test.titlePlaceholder")}
+            placeholder={t('test.titlePlaceholder')}
           />
         </label>
 
         <label className="field">
-          <span className="field-label">{t("test.body")}</span>
+          <span className="field-label">{t('test.body')}</span>
           <textarea
             className="input textarea"
             rows={5}
             value={message}
             onChange={(event) => setMessage(event.target.value)}
-            placeholder={t("test.bodyPlaceholder")}
+            placeholder={t('test.bodyPlaceholder')}
           />
         </label>
 
         <div className="form-row">
           <label className="field">
-            <span className="field-label">{t("test.priority")}</span>
+            <span className="field-label">{t('test.priority')}</span>
             <select
               className="input"
               value={priority}
@@ -150,7 +155,7 @@ export function TestMessageDialog({
             </select>
           </label>
           <label className="field">
-            <span className="field-label">{t("test.tags")}</span>
+            <span className="field-label">{t('test.tags')}</span>
             <input
               className="input"
               value={tags}
@@ -166,7 +171,7 @@ export function TestMessageDialog({
             checked={markdown}
             onChange={(event) => setMarkdown(event.target.checked)}
           />
-          <span>{t("test.markdown")}</span>
+          <span>{t('test.markdown')}</span>
         </label>
 
         {error && (

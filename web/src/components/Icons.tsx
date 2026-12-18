@@ -1,4 +1,4 @@
-import type { PropsWithChildren } from "react";
+import type { PropsWithChildren } from 'react';
 
 interface IconProps {
   size?: number;
@@ -6,12 +6,7 @@ interface IconProps {
   strokeWidth?: number;
 }
 
-function Icon({
-  children,
-  size = 20,
-  className,
-  strokeWidth = 1.7,
-}: PropsWithChildren<IconProps>) {
+function Icon({ children, size = 20, className, strokeWidth = 1.7 }: PropsWithChildren<IconProps>) {
   return (
     <svg
       width={size}
@@ -297,7 +292,7 @@ export function AlertIcon(props: IconProps) {
   );
 }
 
-export function SignalMark({ className = "" }: { className?: string }) {
+export function SignalMark({ className = '' }: { className?: string }) {
   return (
     <span className={`signal-mark ${className}`} aria-hidden="true">
       <i />

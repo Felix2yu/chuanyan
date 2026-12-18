@@ -1,6 +1,6 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 
-import { translate } from "../i18n/messages";
+import { translate } from '../i18n/messages';
 
 interface Props {
   children: ReactNode;
@@ -19,7 +19,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("界面渲染失败", error, info.componentStack);
+    console.error('界面渲染失败', error, info.componentStack);
   }
 
   render() {
@@ -27,11 +27,15 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="page">
         <div className="panel">
-          <h2>{translate("errorBoundary.title")}</h2>
-          <p className="field-hint">{translate("errorBoundary.body")}</p>
+          <h2>{translate('errorBoundary.title')}</h2>
+          <p className="field-hint">{translate('errorBoundary.body')}</p>
           <p className="mono field-hint">{this.state.error.message}</p>
-          <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
-            {translate("errorBoundary.reload")}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => window.location.reload()}
+          >
+            {translate('errorBoundary.reload')}
           </button>
         </div>
       </div>

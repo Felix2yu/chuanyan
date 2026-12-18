@@ -1,33 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import {
-  deleteMessage,
-  listMessages,
-  setMessagePinned,
-  setMessageRead,
-} from "../api/messages";
-import type { MessageItem } from "../api/types";
-import { translate } from "../i18n/messages";
-import { notifyWorkspace } from "./useEventStream";
+import { deleteMessage, listMessages, setMessagePinned, setMessageRead } from '../api/messages';
+import type { MessageItem } from '../api/types';
+import { translate } from '../i18n/messages';
+import { notifyWorkspace } from './useEventStream';
 
-export type ListStatus = "loading" | "ready" | "error";
+export type ListStatus = 'loading' | 'ready' | 'error';
 
 export interface InboxFilters {
   topic: string;
   q: string;
-  status: "" | "unread" | "read" | "archived";
+  status: '' | 'unread' | 'read' | 'archived';
   priority: number | null;
   tag: string;
   pinned: boolean | null;
 }
 
 export const defaultFilters: InboxFilters = {
-  topic: "",
-  q: "",
-  status: "",
+  topic: '',
+  q: '',
+  status: '',
   priority: null,
-  tag: "",
-  pinned: null,
+  tag: '',
+  pinned: null
 };
 
 const pageSize = 40;
@@ -41,15 +36,15 @@ export interface InboxListState {
 }
 
 const initialState: InboxListState = {
-  status: "loading",
+  status: 'loading',
   items: [],
-  nextCursor: "",
+  nextCursor: '',
   pages: 0,
-  error: "",
+  error: ''
 };
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : translate("inbox.listFailed");
+  return error instanceof Error ? error.message : translate('inbox.listFailed');
 }
 
 function filterKeyOf(filters: InboxFilters): string {
@@ -57,13 +52,13 @@ function filterKeyOf(filters: InboxFilters): string {
     filters.topic,
     filters.q,
     filters.status,
-    filters.priority ?? "",
+    filters.priority ?? '',
     filters.tag,
-    filters.pinned === null ? "" : String(filters.pinned),
-  ].join("\u0000");
+    filters.pinned === null ? '' : String(filters.pinned)
+  ].join('\u0000');
 }
 
-function toQuery(filters: InboxFilters, cursor = "") {
+function toQuery(filters: InboxFilters, cursor = '') {
   return {
     topic: filters.topic || undefined,
     q: filters.q || undefined,
@@ -72,7 +67,7 @@ function toQuery(filters: InboxFilters, cursor = "") {
     tag: filters.tag || undefined,
     pinned: filters.pinned,
     limit: pageSize,
-    cursor,
+    cursor
   };
 }
 
@@ -92,20 +87,20 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
   const loadingMoreRef = useRef(false);
   const filterKey = filterKeyOf(filters);
 
-  const loadFirst = useCallback(async (mode: "initial" | "silent") => {
+  const loadFirst = useCallback(async (mode: 'initial' | 'silent') => {
     const ticket = ++ticketRef.current;
-    if (mode === "initial") {
+    if (mode === 'initial') {
       setState(initialState);
     }
     try {
       const page = await listMessages(toQuery(filtersRef.current));
       if (ticket !== ticketRef.current) return;
       setState({
-        status: "ready",
+        status: 'ready',
         items: page.items,
         nextCursor: page.next_cursor,
         pages: 1,
-        error: "",
+        error: ''
       });
       setPendingSignal(0);
     } catch (error) {
@@ -113,24 +108,24 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
       const message = errorMessage(error);
       setState((current) =>
         current.items.length
-          ? { ...current, status: "ready", error: message }
-          : { status: "error", items: [], nextCursor: "", pages: 0, error: message },
+          ? { ...current, status: 'ready', error: message }
+          : { status: 'error', items: [], nextCursor: '', pages: 0, error: message }
       );
     }
   }, []);
 
   useEffect(() => {
-    void loadFirst("initial");
+    void loadFirst('initial');
   }, [filterKey, loadFirst]);
 
   const refresh = useCallback(() => {
     setPendingSignal(0);
-    void loadFirst("silent");
+    void loadFirst('silent');
   }, [loadFirst]);
 
   const loadMore = useCallback(async () => {
     const current = stateRef.current;
-    if (loadingMoreRef.current || !current.nextCursor || current.status !== "ready") return;
+    if (loadingMoreRef.current || !current.nextCursor || current.status !== 'ready') return;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     const ticket = ticketRef.current;
@@ -144,7 +139,7 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
           items: [...latest.items, ...page.items.filter((item) => !seen.has(item.id))],
           nextCursor: page.next_cursor,
           pages: latest.pages + 1,
-          error: "",
+          error: ''
         };
       });
     } catch (error) {
@@ -156,27 +151,30 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
   }, []);
 
   // newMessage 为 false 时（已读/删除/清理等控制事件）只刷新，不计入“N 条新信号”。
-  const handleSignal = useCallback((newMessage = true) => {
-    const current = stateRef.current;
-    if (newMessage && current.status === "ready" && current.pages > 1) {
-      setPendingSignal((count) => count + 1);
-    } else {
-      void loadFirst("silent");
-    }
-    notifyWorkspace();
-  }, [loadFirst]);
+  const handleSignal = useCallback(
+    (newMessage = true) => {
+      const current = stateRef.current;
+      if (newMessage && current.status === 'ready' && current.pages > 1) {
+        setPendingSignal((count) => count + 1);
+      } else {
+        void loadFirst('silent');
+      }
+      notifyWorkspace();
+    },
+    [loadFirst]
+  );
 
   const patchItem = useCallback((id: string, patch: Partial<MessageItem>) => {
     setState((current) => ({
       ...current,
-      items: current.items.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      items: current.items.map((item) => (item.id === id ? { ...item, ...patch } : item))
     }));
   }, []);
 
   const removeItem = useCallback((id: string) => {
     setState((current) => ({
       ...current,
-      items: current.items.filter((item) => item.id !== id),
+      items: current.items.filter((item) => item.id !== id)
     }));
   }, []);
 
@@ -185,12 +183,12 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
       await setMessageRead(id, read);
       patchItem(id, {
         read,
-        read_at: read ? Math.floor(Date.now() / 1000) : undefined,
+        read_at: read ? Math.floor(Date.now() / 1000) : undefined
       });
       notifyWorkspace();
-      notifySync("inbox");
+      notifySync('inbox');
     },
-    [notifySync, patchItem],
+    [notifySync, patchItem]
   );
 
   const togglePin = useCallback(
@@ -199,9 +197,9 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
       await setMessagePinned(item.id, pinned);
       patchItem(item.id, { pinned });
       notifyWorkspace();
-      notifySync("inbox");
+      notifySync('inbox');
     },
-    [notifySync, patchItem],
+    [notifySync, patchItem]
   );
 
   const deleteItem = useCallback(
@@ -209,9 +207,9 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
       await deleteMessage(id);
       removeItem(id);
       notifyWorkspace();
-      notifySync("inbox");
+      notifySync('inbox');
     },
-    [notifySync, removeItem],
+    [notifySync, removeItem]
   );
 
   return {
@@ -225,6 +223,6 @@ export function useInbox(filters: InboxFilters, notifySync: (type: string) => vo
     removeItem,
     markRead,
     togglePin,
-    deleteItem,
+    deleteItem
   };
 }

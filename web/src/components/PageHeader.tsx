@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import type { ReactNode } from 'react';
 
 export function PageHeader({
   kicker,
   title,
   description,
-  actions,
+  actions
 }: {
   kicker: string;
   title: string;

@@ -157,7 +157,7 @@ export interface Rule {
   source_pattern: string;
   min_priority: number;
   required_tags: string[];
-  action_type: "webhook" | "apprise" | "topic";
+  action_type: 'webhook' | 'apprise' | 'topic';
   target_topic?: string;
   webhook_url?: string;
   method?: string;
@@ -174,7 +174,7 @@ export interface RulePayload {
   source_pattern: string;
   min_priority: number;
   required_tags: string[];
-  action_type: "webhook" | "apprise" | "topic";
+  action_type: 'webhook' | 'apprise' | 'topic';
   target_topic?: string;
   webhook_url?: string;
   method?: string;
@@ -198,7 +198,7 @@ export type RuleTestTarget = {
   error?: string;
 };
 
-export type DeliveryStatus = "pending" | "retry" | "success" | "dead";
+export type DeliveryStatus = 'pending' | 'retry' | 'success' | 'dead';
 
 export interface Delivery {
   id: number;
@@ -244,4 +244,3 @@ export interface MaintenanceInfo {
   attachment_bytes: number;
   max_total_attachment_bytes: number;
 }
-

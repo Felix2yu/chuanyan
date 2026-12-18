@@ -35,6 +35,9 @@ jobs:
       test-flags: -race -covermode=atomic
       web-dir: web
       node-version-file: .nvmrc
+      # lint 纳入 CI：本仓 `pnpm run lint` 已本地实测绿（prettier --check . && eslint .；
+      # 存量 23 个 warning 不阻断，正确性规则的 5 个 error 已真修）。
+      web-lint-command: pnpm run lint
       # Vite 直接输出到 internal/static/dist；这里只补回被 emptyOutDir
       # 删除的 go:embed 占位文件，保证 go test/vet 能编译。
       frontend-stage-command: bash scripts/build.sh --stage-only

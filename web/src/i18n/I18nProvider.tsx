@@ -5,8 +5,8 @@ import {
   useEffect,
   useMemo,
   useState,
-  type ReactNode,
-} from "react";
+  type ReactNode
+} from 'react';
 
 import {
   detectLang,
@@ -16,8 +16,8 @@ import {
   translate,
   type Lang,
   type MessageKey,
-  type MessageVars,
-} from "./messages";
+  type MessageVars
+} from './messages';
 
 interface I18nContextValue {
   lang: Lang;
@@ -37,9 +37,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     setActiveLang(lang);
     persistLang(lang);
     document.documentElement.lang = htmlLang(lang);
-    document.title = translate("app.title");
+    document.title = translate('app.title');
     const description = document.querySelector('meta[name="description"]');
-    if (description) description.setAttribute("content", translate("app.description"));
+    if (description) description.setAttribute('content', translate('app.description'));
   }, [lang]);
 
   const setLang = useCallback((next: Lang) => {
@@ -57,7 +57,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 export function useI18n(): I18nContextValue {
   const context = useContext(I18nContext);
   if (!context) {
-    throw new Error("useI18n 必须在 I18nProvider 内使用");
+    throw new Error('useI18n 必须在 I18nProvider 内使用');
   }
   return context;
 }

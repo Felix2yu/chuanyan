@@ -5,15 +5,15 @@ import {
   useEffect,
   useMemo,
   useState,
-  type ReactNode,
-} from "react";
+  type ReactNode
+} from 'react';
 
-import { apiRequest, checkHealth } from "../api/client";
-import type { Overview } from "../api/types";
-import { translate } from "../i18n/messages";
+import { apiRequest, checkHealth } from '../api/client';
+import type { Overview } from '../api/types';
+import { translate } from '../i18n/messages';
 
-export type RequestStatus = "loading" | "ready" | "error";
-export type HealthStatus = "checking" | "online" | "offline";
+export type RequestStatus = 'loading' | 'ready' | 'error';
+export type HealthStatus = 'checking' | 'online' | 'offline';
 
 export interface OverviewState {
   status: RequestStatus;
@@ -31,27 +31,28 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [overview, setOverview] = useState<OverviewState>({
-    status: "loading",
+    status: 'loading',
     data: null,
-    error: "",
+    error: ''
   });
-  const [health, setHealth] = useState<HealthStatus>("checking");
+  const [health, setHealth] = useState<HealthStatus>('checking');
 
   const refreshOverview = useCallback(async (silent: boolean) => {
     if (!silent) {
       setOverview((current) =>
-        current.data ? current : { status: "loading", data: null, error: "" },
+        current.data ? current : { status: 'loading', data: null, error: '' }
       );
     }
     try {
-      const data = await apiRequest<Overview>("/overview");
-      setOverview({ status: "ready", data, error: "" });
+      const data = await apiRequest<Overview>('/overview');
+      setOverview({ status: 'ready', data, error: '' });
     } catch (error) {
-      const message = error instanceof Error ? error.message : translate("workspace.overviewFailed");
+      const message =
+        error instanceof Error ? error.message : translate('workspace.overviewFailed');
       setOverview((current) =>
         current.data
           ? { ...current, error: message }
-          : { status: "error", data: null, error: message },
+          : { status: 'error', data: null, error: message }
       );
     }
   }, []);
@@ -60,10 +61,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void refreshOverview(true);
     const timer = window.setInterval(() => void refreshOverview(true), 30_000);
     const handleRefresh = () => void refreshOverview(true);
-    window.addEventListener("chuanyan:refresh", handleRefresh);
+    window.addEventListener('chuanyan:refresh', handleRefresh);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("chuanyan:refresh", handleRefresh);
+      window.removeEventListener('chuanyan:refresh', handleRefresh);
     };
   }, [refreshOverview]);
 
@@ -72,7 +73,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const check = async () => {
       const ok = await checkHealth();
       if (alive) {
-        setHealth(ok ? "online" : "offline");
+        setHealth(ok ? 'online' : 'offline');
       }
     };
     void check();
@@ -87,9 +88,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     () => ({
       overview,
       health,
-      refreshOverview: () => void refreshOverview(false),
+      refreshOverview: () => void refreshOverview(false)
     }),
-    [overview, health, refreshOverview],
+    [overview, health, refreshOverview]
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
@@ -98,7 +99,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 export function useWorkspace(): WorkspaceContextValue {
   const context = useContext(WorkspaceContext);
   if (!context) {
-    throw new Error("useWorkspace 必须在 WorkspaceProvider 内使用");
+    throw new Error('useWorkspace 必须在 WorkspaceProvider 内使用');
   }
   return context;
 }

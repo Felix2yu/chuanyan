@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { ApiError } from "../api/client";
-import { executeAction, getMessage } from "../api/messages";
-import type { ActionExecution, MessageAction, MessageDetail as MessageDetailData, MessageItem } from "../api/types";
+import { ApiError } from '../api/client';
+import { executeAction, getMessage } from '../api/messages';
+import type {
+  ActionExecution,
+  MessageAction,
+  MessageDetail as MessageDetailData,
+  MessageItem
+} from '../api/types';
 import {
   attachmentPath,
   emojiList,
@@ -12,9 +17,9 @@ import {
   formatRelative,
   isImageType,
   isMarkdownType,
-  unmatchedTags,
-} from "../lib/format";
-import { ConfirmDialog } from "./Dialog";
+  unmatchedTags
+} from '../lib/format';
+import { ConfirmDialog } from './Dialog';
 import {
   CheckIcon,
   CloseIcon,
@@ -23,25 +28,25 @@ import {
   FileIcon,
   PinIcon,
   SendIcon,
-  TrashIcon,
-} from "./Icons";
-import { Markdown } from "./Markdown";
-import type { ToastTone } from "./Toast";
-import { useI18n } from "../i18n/I18nProvider";
-import type { MessageKey } from "../i18n/messages";
+  TrashIcon
+} from './Icons';
+import { Markdown } from './Markdown';
+import type { ToastTone } from './Toast';
+import { useI18n } from '../i18n/I18nProvider';
+import type { MessageKey } from '../i18n/messages';
 
 const retentionLabels: Record<string, MessageKey> = {
-  inherit: "message.retention.inherit",
-  forever: "message.retention.forever",
-  duration: "message.retention.duration",
+  inherit: 'message.retention.inherit',
+  forever: 'message.retention.forever',
+  duration: 'message.retention.duration'
 };
 
 const previewTextLimit = 256 * 1024;
 
 function isTextualAttachment(type: string | undefined): boolean {
   if (!type) return false;
-  const media = type.split(";")[0].trim().toLowerCase();
-  return media.startsWith("text/") || media === "application/json" || media === "application/xml";
+  const media = type.split(';')[0].trim().toLowerCase();
+  return media.startsWith('text/') || media === 'application/json' || media === 'application/xml';
 }
 
 function prettyJSON(value: string): string {
@@ -56,7 +61,11 @@ function safeExternal(url: string | undefined): string | null {
   if (!url) return null;
   try {
     const parsed = new URL(url, window.location.origin);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
+    if (
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'mailto:'
+    ) {
       return parsed.toString();
     }
     return null;
@@ -71,14 +80,14 @@ async function copyText(value: string): Promise<boolean> {
     return true;
   } catch {
     try {
-      const area = document.createElement("textarea");
+      const area = document.createElement('textarea');
       area.value = value;
-      area.setAttribute("readonly", "true");
-      area.style.position = "fixed";
-      area.style.opacity = "0";
+      area.setAttribute('readonly', 'true');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
       document.body.appendChild(area);
       area.select();
-      const copied = document.execCommand("copy");
+      const copied = document.execCommand('copy');
       document.body.removeChild(area);
       return copied;
     } catch {
@@ -106,39 +115,48 @@ export function MessageDetail({
   onToast,
   onMarkRead,
   onTogglePin,
-  onDelete,
+  onDelete
 }: MessageDetailProps) {
   const { t } = useI18n();
   const [detail, setDetail] = useState<MessageDetailData | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [error, setError] = useState("");
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [error, setError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [pendingAction, setPendingAction] = useState<{ action: MessageAction; index: number } | null>(
-    null,
-  );
+  const [pendingAction, setPendingAction] = useState<{
+    action: MessageAction;
+    index: number;
+  } | null>(null);
   const [executingIndex, setExecutingIndex] = useState<number | null>(null);
   const [results, setResults] = useState<Record<number, ActionExecution>>({});
-  const [preview, setPreview] = useState<{ status: "idle" | "loading" | "ready" | "error"; text?: string; error?: string }>({
-    status: "idle",
+  const [preview, setPreview] = useState<{
+    status: 'idle' | 'loading' | 'ready' | 'error';
+    text?: string;
+    error?: string;
+  }>({
+    status: 'idle'
   });
-  const autoReadRef = useRef<string>("");
+  const autoReadRef = useRef<string>('');
   const deletingRef = useRef(false);
   const callbacksRef = useRef({ onMissing, onMarkRead, onTogglePin, onDelete, onToast });
-  callbacksRef.current = { onMissing, onMarkRead, onTogglePin, onDelete, onToast };
-  const detailEmojis = detail ? emojiList(detail.tags).join(" ") : "";
+  // 回调集合随渲染更新，但 ref 写入放在 effect 中（react-hooks/refs）；
+  // 消费点都在异步请求回调与事件处理里，不会读到未同步的旧值。
+  useEffect(() => {
+    callbacksRef.current = { onMissing, onMarkRead, onTogglePin, onDelete, onToast };
+  });
+  const detailEmojis = detail ? emojiList(detail.tags).join(' ') : '';
   const otherTags = detail ? unmatchedTags(detail.tags) : [];
 
   useEffect(() => {
     let alive = true;
-    setStatus((current) => (current === "ready" ? current : "loading"));
+    setStatus((current) => (current === 'ready' ? current : 'loading'));
     getMessage(id)
       .then((data) => {
         if (!alive) return;
         setDetail(data);
-        setStatus("ready");
-        setError("");
+        setStatus('ready');
+        setError('');
       })
       .catch((cause: unknown) => {
         if (!alive) return;
@@ -147,8 +165,8 @@ export function MessageDetail({
           if (!deletingRef.current) callbacksRef.current.onMissing();
           return;
         }
-        setStatus("error");
-        setError(cause instanceof Error ? cause.message : t("message.toast.detailFailed"));
+        setStatus('error');
+        setError(cause instanceof Error ? cause.message : t('message.toast.detailFailed'));
       });
     return () => {
       alive = false;
@@ -164,12 +182,12 @@ export function MessageDetail({
       .onMarkRead(detail.id, true)
       .then(() => {
         setDetail((current) =>
-          current ? { ...current, read: true, read_at: Math.floor(Date.now() / 1000) } : current,
+          current ? { ...current, read: true, read_at: Math.floor(Date.now() / 1000) } : current
         );
       })
       .catch(() => {
-        autoReadRef.current = "";
-        callbacksRef.current.onToast(t("message.toast.markReadFailed"), "danger");
+        autoReadRef.current = '';
+        callbacksRef.current.onToast(t('message.toast.markReadFailed'), 'danger');
       });
   }, [detail]);
 
@@ -184,12 +202,12 @@ export function MessageDetail({
           ? {
               ...current,
               read: next,
-              read_at: next ? Math.floor(Date.now() / 1000) : undefined,
+              read_at: next ? Math.floor(Date.now() / 1000) : undefined
             }
-          : current,
+          : current
       );
     } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : t("message.toast.readFailed"), "danger");
+      onToast(cause instanceof Error ? cause.message : t('message.toast.readFailed'), 'danger');
     } finally {
       setBusy(false);
     }
@@ -202,7 +220,7 @@ export function MessageDetail({
       await onTogglePin(detail);
       setDetail((current) => (current ? { ...current, pinned: !current.pinned } : current));
     } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : t("message.toast.pinFailed"), "danger");
+      onToast(cause instanceof Error ? cause.message : t('message.toast.pinFailed'), 'danger');
     } finally {
       setBusy(false);
     }
@@ -215,11 +233,11 @@ export function MessageDetail({
     try {
       await onDelete(detail.id);
       setConfirmDelete(false);
-      onToast(t("message.toast.deleted"), "success");
+      onToast(t('message.toast.deleted'), 'success');
       onClose();
     } catch (cause) {
       deletingRef.current = false;
-      onToast(cause instanceof Error ? cause.message : t("message.toast.deleteFailed"), "danger");
+      onToast(cause instanceof Error ? cause.message : t('message.toast.deleteFailed'), 'danger');
     } finally {
       setBusy(false);
     }
@@ -228,20 +246,23 @@ export function MessageDetail({
   const handleView = (action: MessageAction) => {
     const target = safeExternal(action.url);
     if (!target) {
-      onToast(t("message.toast.unsafeLink"), "danger");
+      onToast(t('message.toast.unsafeLink'), 'danger');
       return;
     }
-    window.open(target, "_blank", "noopener,noreferrer");
+    window.open(target, '_blank', 'noopener,noreferrer');
   };
 
   const handleCopy = async (action: MessageAction) => {
-    const value = action.value || action.url || "";
+    const value = action.value || action.url || '';
     if (!value) {
-      onToast(t("message.toast.noCopy"), "danger");
+      onToast(t('message.toast.noCopy'), 'danger');
       return;
     }
     const copied = await copyText(value);
-    onToast(copied ? t("message.toast.copied") : t("message.toast.copyFailed"), copied ? "success" : "danger");
+    onToast(
+      copied ? t('message.toast.copied') : t('message.toast.copyFailed'),
+      copied ? 'success' : 'danger'
+    );
   };
 
   const handleExecute = async () => {
@@ -253,12 +274,12 @@ export function MessageDetail({
       setResults((current) => ({ ...current, [index]: result }));
       onToast(
         result.success
-          ? t("message.toast.actionOk", { status: result.status_code ?? "—" })
-          : t("message.toast.actionFail", { error: result.error || t("message.toast.noResponse") }),
-        result.success ? "success" : "danger",
+          ? t('message.toast.actionOk', { status: result.status_code ?? '—' })
+          : t('message.toast.actionFail', { error: result.error || t('message.toast.noResponse') }),
+        result.success ? 'success' : 'danger'
       );
     } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : t("message.toast.actionError"), "danger");
+      onToast(cause instanceof Error ? cause.message : t('message.toast.actionError'), 'danger');
     } finally {
       setExecutingIndex(null);
       setPendingAction(null);
@@ -267,29 +288,34 @@ export function MessageDetail({
 
   const handlePreviewAttachment = useCallback(async () => {
     if (!detail?.attachment) return;
-    setPreview({ status: "loading" });
+    setPreview({ status: 'loading' });
     try {
-      const response = await fetch(attachmentPath(detail.attachment.url), { credentials: "same-origin" });
+      const response = await fetch(attachmentPath(detail.attachment.url), {
+        credentials: 'same-origin'
+      });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
       const buffer = await response.arrayBuffer();
       if (buffer.byteLength > previewTextLimit) {
-        throw new Error(t("message.attachment.tooLarge"));
+        throw new Error(t('message.attachment.tooLarge'));
       }
-      const text = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
-      setPreview({ status: "ready", text });
+      const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+      setPreview({ status: 'ready', text });
     } catch (err) {
-      setPreview({ status: "error", error: err instanceof Error ? err.message : t("message.preview.failed") });
+      setPreview({
+        status: 'error',
+        error: err instanceof Error ? err.message : t('message.preview.failed')
+      });
     }
-  }, [detail?.attachment, t]);
+  }, [detail, t]);
 
   return (
-    <aside className="detail-pane" aria-label={t("message.eyebrow")}>
+    <aside className="detail-pane" aria-label={t('message.eyebrow')}>
       <header className="detail-head">
         <div className="detail-head-copy">
-          <span className="mono eyebrow">{t("message.eyebrow")}</span>
-          <span className="mono detail-topic">{detail ? `#${detail.topic}` : "—"}</span>
+          <span className="mono eyebrow">{t('message.eyebrow')}</span>
+          <span className="mono detail-topic">{detail ? `#${detail.topic}` : '—'}</span>
         </div>
         <div className="detail-head-actions">
           <button
@@ -297,39 +323,44 @@ export function MessageDetail({
             className="icon-button"
             onClick={() => void handleToggleRead()}
             disabled={!detail || busy}
-            title={detail?.read ? t("message.markUnread") : t("message.markRead")}
-            aria-label={detail?.read ? t("message.markUnread") : t("message.markRead")}
+            title={detail?.read ? t('message.markUnread') : t('message.markRead')}
+            aria-label={detail?.read ? t('message.markUnread') : t('message.markRead')}
           >
-            <CheckIcon size={17} className={detail?.read ? "icon-active" : undefined} />
+            <CheckIcon size={17} className={detail?.read ? 'icon-active' : undefined} />
           </button>
           <button
             type="button"
             className="icon-button"
             onClick={() => void handleTogglePin()}
             disabled={!detail || busy}
-            title={detail?.pinned ? t("message.unpin") : t("message.pin")}
-            aria-label={detail?.pinned ? t("message.unpin") : t("message.pin")}
+            title={detail?.pinned ? t('message.unpin') : t('message.pin')}
+            aria-label={detail?.pinned ? t('message.unpin') : t('message.pin')}
           >
-            <PinIcon size={17} className={detail?.pinned ? "icon-active" : undefined} />
+            <PinIcon size={17} className={detail?.pinned ? 'icon-active' : undefined} />
           </button>
           <button
             type="button"
             className="icon-button icon-danger"
             onClick={() => setConfirmDelete(true)}
             disabled={!detail || busy}
-            title={t("message.delete")}
-            aria-label={t("message.delete")}
+            title={t('message.delete')}
+            aria-label={t('message.delete')}
           >
             <TrashIcon size={17} />
           </button>
-          <button type="button" className="icon-button" onClick={onClose} aria-label={t("message.close")}>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onClose}
+            aria-label={t('message.close')}
+          >
             <CloseIcon size={18} />
           </button>
         </div>
       </header>
 
       <div className="detail-body">
-        {status === "loading" && !detail && (
+        {status === 'loading' && !detail && (
           <div className="detail-loading" aria-live="polite">
             <span className="skeleton skeleton-line" />
             <span className="skeleton skeleton-line skeleton-short" />
@@ -337,11 +368,15 @@ export function MessageDetail({
           </div>
         )}
 
-        {status === "error" && !detail && (
+        {status === 'error' && !detail && (
           <div className="detail-error" role="alert">
             <p>{error}</p>
-            <button type="button" className="btn btn-secondary" onClick={() => setReloadTick((tick) => tick + 1)}>
-              {t("message.reload")}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setReloadTick((tick) => tick + 1)}
+            >
+              {t('message.reload')}
             </button>
           </div>
         )}
@@ -354,7 +389,7 @@ export function MessageDetail({
                   {detailEmojis}
                 </span>
               )}
-              {detail.title.trim() || t("common.noTitle")}
+              {detail.title.trim() || t('common.noTitle')}
             </h2>
 
             <div className="detail-meta">
@@ -362,17 +397,21 @@ export function MessageDetail({
               <span className="meta-inline" title={formatAbsolute(detail.time)}>
                 {formatRelative(detail.time)} · {formatAbsolute(detail.time)}
               </span>
-              <span className="meta-inline">{detail.read ? t("common.read") : t("common.unread")}</span>
-              {detail.kind && detail.kind !== "event" && (
+              <span className="meta-inline">
+                {detail.read ? t('common.read') : t('common.unread')}
+              </span>
+              {detail.kind && detail.kind !== 'event' && (
                 <span className="chip mono">{detail.kind.toUpperCase()}</span>
               )}
               {detail.correlation_id && (
                 <span className="meta-inline mono">
-                  {t("message.corr", { id: detail.correlation_id })}
+                  {t('message.corr', { id: detail.correlation_id })}
                 </span>
               )}
               {detail.origin && (
-                <span className="meta-inline">{t("message.origin", { name: detail.origin.name })}</span>
+                <span className="meta-inline">
+                  {t('message.origin', { name: detail.origin.name })}
+                </span>
               )}
             </div>
 
@@ -387,21 +426,21 @@ export function MessageDetail({
             )}
 
             <div className="detail-content">
-              {detail.content_type === "application/json" && detail.message ? (
+              {detail.content_type === 'application/json' && detail.message ? (
                 <pre className="attachment-preview">{prettyJSON(detail.message)}</pre>
               ) : isMarkdownType(detail.content_type) ? (
                 <Markdown>{detail.message}</Markdown>
               ) : detail.message ? (
                 <p className="detail-text">{detail.message}</p>
               ) : (
-                <p className="detail-text is-muted">{t("common.noContent")}</p>
+                <p className="detail-text is-muted">{t('common.noContent')}</p>
               )}
             </div>
 
             {detail.click && (
               <a
                 className="detail-link"
-                href={safeExternal(detail.click) ?? "#"}
+                href={safeExternal(detail.click) ?? '#'}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(event) => {
@@ -409,13 +448,13 @@ export function MessageDetail({
                 }}
               >
                 <ExternalIcon size={15} />
-                {t("message.openLink")}
+                {t('message.openLink')}
               </a>
             )}
 
             {detail.attachment && (
-              <section className="detail-section" aria-label={t("message.attachmentAria")}>
-                <span className="mono eyebrow">{t("message.attachment")}</span>
+              <section className="detail-section" aria-label={t('message.attachmentAria')}>
+                <span className="mono eyebrow">{t('message.attachment')}</span>
                 {isImageType(detail.attachment.type) ? (
                   <figure className="attachment-image">
                     <a
@@ -438,7 +477,7 @@ export function MessageDetail({
                         href={attachmentPath(detail.attachment.url)}
                         download={detail.attachment.name}
                       >
-                        {t("message.download")}
+                        {t('message.download')}
                       </a>
                     </figcaption>
                   </figure>
@@ -451,7 +490,7 @@ export function MessageDetail({
                       <strong>{detail.attachment.name}</strong>
                       <small className="mono">
                         {formatBytes(detail.attachment.size)}
-                        {detail.attachment.type ? ` · ${detail.attachment.type}` : ""}
+                        {detail.attachment.type ? ` · ${detail.attachment.type}` : ''}
                       </small>
                     </span>
                     <div className="attachment-actions">
@@ -461,19 +500,19 @@ export function MessageDetail({
                             type="button"
                             className="btn btn-secondary"
                             onClick={() => {
-                              if (preview.status === "ready") {
-                                setPreview({ status: "idle" });
+                              if (preview.status === 'ready') {
+                                setPreview({ status: 'idle' });
                                 return;
                               }
                               void handlePreviewAttachment();
                             }}
-                            disabled={preview.status === "loading"}
+                            disabled={preview.status === 'loading'}
                           >
-                            {preview.status === "loading"
-                              ? t("message.reading")
-                              : preview.status === "ready"
-                                ? t("message.collapse")
-                                : t("message.preview")}
+                            {preview.status === 'loading'
+                              ? t('message.reading')
+                              : preview.status === 'ready'
+                                ? t('message.collapse')
+                                : t('message.preview')}
                           </button>
                         )}
                       <a
@@ -481,25 +520,25 @@ export function MessageDetail({
                         href={attachmentPath(detail.attachment.url)}
                         download={detail.attachment.name}
                       >
-                        {t("message.download")}
+                        {t('message.download')}
                       </a>
                     </div>
                   </div>
                 )}
-                {preview.status === "ready" && preview.text !== undefined && (
+                {preview.status === 'ready' && preview.text !== undefined && (
                   <pre className="attachment-preview">{preview.text}</pre>
                 )}
-                {preview.status === "error" && <p className="form-error">{preview.error}</p>}
+                {preview.status === 'error' && <p className="form-error">{preview.error}</p>}
               </section>
             )}
 
             {detail.actions && detail.actions.length > 0 && (
-              <section className="detail-section" aria-label={t("message.actionsAria")}>
-                <span className="mono eyebrow">{t("message.actions")}</span>
+              <section className="detail-section" aria-label={t('message.actionsAria')}>
+                <span className="mono eyebrow">{t('message.actions')}</span>
                 <div className="action-list">
                   {detail.actions.map((action, index) => {
                     const type = action.action?.toLowerCase();
-                    if (type === "view") {
+                    if (type === 'view') {
                       return (
                         <button
                           key={`${action.id}-${index}`}
@@ -508,12 +547,12 @@ export function MessageDetail({
                           onClick={() => handleView(action)}
                         >
                           <ExternalIcon size={15} />
-                          <span>{action.label || t("message.open")}</span>
-                          <span className="mono action-kind">{t("message.kind.view")}</span>
+                          <span>{action.label || t('message.open')}</span>
+                          <span className="mono action-kind">{t('message.kind.view')}</span>
                         </button>
                       );
                     }
-                    if (type === "copy") {
+                    if (type === 'copy') {
                       return (
                         <button
                           key={`${action.id}-${index}`}
@@ -522,12 +561,12 @@ export function MessageDetail({
                           onClick={() => void handleCopy(action)}
                         >
                           <CopyIcon size={15} />
-                          <span>{action.label || t("common.copy")}</span>
-                          <span className="mono action-kind">{t("message.kind.copy")}</span>
+                          <span>{action.label || t('common.copy')}</span>
+                          <span className="mono action-kind">{t('message.kind.copy')}</span>
                         </button>
                       );
                     }
-                    if (type === "http") {
+                    if (type === 'http') {
                       return (
                         <button
                           key={`${action.id}-${index}`}
@@ -537,11 +576,11 @@ export function MessageDetail({
                           disabled={executingIndex === index}
                         >
                           <SendIcon size={15} />
-                          <span>{action.label || t("message.run.title")}</span>
+                          <span>{action.label || t('message.run.title')}</span>
                           <span className="mono action-kind">
                             {executingIndex === index
-                              ? t("message.kind.running")
-                              : (action.method || "POST").toUpperCase()}
+                              ? t('message.kind.running')
+                              : (action.method || 'POST').toUpperCase()}
                           </span>
                         </button>
                       );
@@ -552,12 +591,12 @@ export function MessageDetail({
                 {Object.entries(results).map(([index, result]) => (
                   <div
                     key={index}
-                    className={`action-result${result.success ? " is-success" : " is-error"}`}
+                    className={`action-result${result.success ? ' is-success' : ' is-error'}`}
                   >
                     <div className="action-result-head">
                       <span className="mono">
-                        {result.success ? t("message.result.ok") : t("message.result.fail")} · HTTP{" "}
-                        {result.status_code ?? "—"} · {result.duration_ms} ms
+                        {result.success ? t('message.result.ok') : t('message.result.fail')} · HTTP{' '}
+                        {result.status_code ?? '—'} · {result.duration_ms} ms
                       </span>
                     </div>
                     {(result.response_preview || result.error) && (
@@ -572,41 +611,41 @@ export function MessageDetail({
 
             <dl className="detail-facts">
               <div>
-                <dt>{t("message.fact.id")}</dt>
+                <dt>{t('message.fact.id')}</dt>
                 <dd className="mono">{detail.id}</dd>
               </div>
               {detail.sequence_id && (
                 <div>
-                  <dt>{t("message.fact.sequence")}</dt>
+                  <dt>{t('message.fact.sequence')}</dt>
                   <dd className="mono">{detail.sequence_id}</dd>
                 </div>
               )}
               <div>
-                <dt>{t("message.fact.retention")}</dt>
+                <dt>{t('message.fact.retention')}</dt>
                 <dd>
-                  {t(retentionLabels[detail.retention.mode] ?? "message.retention.duration")}
-                  {detail.retention.mode === "duration"
+                  {t(retentionLabels[detail.retention.mode] ?? 'message.retention.duration')}
+                  {detail.retention.mode === 'duration'
                     ? ` · ${formatDuration(detail.retention.seconds)}`
-                    : ""}
+                    : ''}
                 </dd>
               </div>
               <div>
-                <dt>{t("message.fact.expiry")}</dt>
+                <dt>{t('message.fact.expiry')}</dt>
                 <dd>
                   {detail.expires_at
                     ? formatAbsolute(detail.expires_at)
-                    : detail.retention.mode === "forever"
-                      ? t("message.expiry.never")
+                    : detail.retention.mode === 'forever'
+                      ? t('message.expiry.never')
                       : detail.retention.effective_seconds > 0
-                        ? t("message.expiry.in", {
-                            duration: formatDuration(detail.retention.effective_seconds),
+                        ? t('message.expiry.in', {
+                            duration: formatDuration(detail.retention.effective_seconds)
                           })
-                        : t("message.expiry.global")}
+                        : t('message.expiry.global')}
                 </dd>
               </div>
               {detail.content_type && (
                 <div>
-                  <dt>{t("message.fact.type")}</dt>
+                  <dt>{t('message.fact.type')}</dt>
                   <dd className="mono">{detail.content_type}</dd>
                 </div>
               )}
@@ -617,10 +656,10 @@ export function MessageDetail({
 
       <ConfirmDialog
         open={confirmDelete}
-        eyebrow={t("message.delete.eyebrow")}
-        title={t("message.delete.title")}
-        description={t("message.delete.body")}
-        confirmLabel={t("common.delete")}
+        eyebrow={t('message.delete.eyebrow')}
+        title={t('message.delete.title')}
+        description={t('message.delete.body')}
+        confirmLabel={t('common.delete')}
         danger
         busy={busy}
         onCancel={() => setConfirmDelete(false)}
@@ -629,18 +668,18 @@ export function MessageDetail({
 
       <ConfirmDialog
         open={Boolean(pendingAction)}
-        eyebrow={t("message.run.eyebrow")}
-        title={pendingAction?.action.label || t("message.run.title")}
+        eyebrow={t('message.run.eyebrow')}
+        title={pendingAction?.action.label || t('message.run.title')}
         description={
           pendingAction ? (
             <span className="mono break-all">
-              {(pendingAction.action.method || "POST").toUpperCase()} {pendingAction.action.url}
+              {(pendingAction.action.method || 'POST').toUpperCase()} {pendingAction.action.url}
             </span>
           ) : (
-            ""
+            ''
           )
         }
-        confirmLabel={t("message.run.confirm")}
+        confirmLabel={t('message.run.confirm')}
         busy={executingIndex !== null}
         onCancel={() => setPendingAction(null)}
         onConfirm={() => void handleExecute()}
