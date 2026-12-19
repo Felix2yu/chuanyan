@@ -166,7 +166,7 @@ func ParseActions(value string) ([]*Action, error) {
 	)
 	if strings.HasPrefix(value, "[") {
 		if err = json.Unmarshal([]byte(value), &actions); err != nil {
-			return nil, fmt.Errorf("actions JSON: %w", err)
+			return nil, errors.New("actions JSON is invalid")
 		}
 	} else {
 		actions, err = parseSimpleActions(value)

@@ -170,7 +170,7 @@ func decodePublishBodies(w http.ResponseWriter, r *http.Request, maxBytes int64)
 			if errors.As(err, &maxBytesErr) {
 				return nil, newPublishError(http.StatusRequestEntityTooLarge, "message too large")
 			}
-			return nil, newPublishError(http.StatusBadRequest, "invalid request: "+strings.TrimPrefix(err.Error(), "json: "))
+			return nil, newPublishError(http.StatusBadRequest, "invalid request: invalid JSON body")
 		}
 		bodies = append(bodies, body)
 	}
