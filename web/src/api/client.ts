@@ -101,7 +101,11 @@ export async function apiRequest<T>(path: string, options: ApiOptions = {}): Pro
 export async function checkHealth(): Promise<boolean> {
   // 存活探针刻意保留裸 fetch：它只取布尔结果，不能走 envelope/401 事件链路。
   try {
-    const response = await fetch('/healthz', { cache: 'no-store', credentials: 'same-origin' });
+    const response = await fetch('/healthz', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(5_000)
+    });
     return response.ok;
   } catch {
     return false;

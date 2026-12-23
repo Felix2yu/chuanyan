@@ -63,6 +63,13 @@ func Handler() http.Handler {
 			switch {
 			case name == "index.html":
 				w.Header().Set("Cache-Control", "no-store")
+			case name == "sw.js" || name == "registerSW.js":
+				// SW 与其注册脚本必须每次回源校验，不能进长期缓存
+				w.Header().Set("Cache-Control", "no-cache")
+			case name == "manifest.webmanifest":
+				// Go 内置 MIME 表不认 .webmanifest，不显式声明会被嗅探成普通文本
+				w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
 			case strings.HasPrefix(name, "assets/"):
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			}
