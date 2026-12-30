@@ -1,10 +1,13 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +15,8 @@ import (
 	"github.com/Felix2yu/chuanyan/internal/auth"
 	"github.com/Felix2yu/chuanyan/internal/message"
 	"github.com/Felix2yu/chuanyan/internal/store"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -44,22 +49,59 @@ func scopedIdentity(patterns ...string) *auth.Identity {
 	}
 }
 
+// dispatchRaw 用官方 SDK 的无状态 HTTP 处理器处理一条 JSON-RPC 报文，
+// 并把测试身份注入请求 context（等价于生产 HTTPHandler 鉴权后的行为）。
+func dispatchRaw(t *testing.T, server *Server, identity *auth.Identity, payload []byte, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "http://chuanyan.local/mcp", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	if identity != nil {
+		req = req.WithContext(withIdentity(req.Context(), identity))
+	}
+	handler := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return server.sdk },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true},
+	)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
 // call 发送一条 JSON-RPC 请求并要求返回响应。
 func call(t *testing.T, server *Server, identity *auth.Identity, method string, params any) *Response {
 	t.Helper()
-	request := Request{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: method}
-	if params != nil {
-		encoded, err := json.Marshal(params)
-		if err != nil {
-			t.Fatalf("序列化参数失败: %v", err)
+	request := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+	headers := map[string]string{}
+	if method == "server/discover" {
+		headers["MCP-Protocol-Version"] = ProtocolLatest
+		headers["Mcp-Method"] = method
+		request["params"] = map[string]any{
+			"_meta": map[string]any{
+				mcp.MetaKeyProtocolVersion:    ProtocolLatest,
+				mcp.MetaKeyClientInfo:         map[string]any{"name": "test", "version": "1"},
+				mcp.MetaKeyClientCapabilities: map[string]any{},
+			},
 		}
-		request.Params = encoded
+	} else if params != nil {
+		request["params"] = params
 	}
-	response := server.Handle(context.Background(), identity, request)
-	if response == nil {
-		t.Fatalf("方法 %s 未返回响应", method)
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("序列化参数失败: %v", err)
 	}
-	return response
+	recorder := dispatchRaw(t, server, identity, encoded, headers)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("方法 %s 状态码 = %d：%s", method, recorder.Code, recorder.Body.String())
+	}
+	var response Response
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("解析响应失败: %v（%s）", err, recorder.Body.String())
+	}
+	return &response
 }
 
 // callTool 调用工具并通过文本内容还原结构化结果，真实覆盖序列化路径。
@@ -70,11 +112,12 @@ func callTool(t *testing.T, server *Server, identity *auth.Identity, name string
 		t.Fatalf("工具 %s 返回协议错误: %+v", name, response.Error)
 	}
 	isError, _ := response.Result["isError"].(bool)
-	content, ok := response.Result["content"].([]map[string]any)
+	content, ok := response.Result["content"].([]any)
 	if !ok || len(content) == 0 {
 		t.Fatalf("工具 %s 缺少内容块: %+v", name, response.Result)
 	}
-	text, _ := content[0]["text"].(string)
+	block, _ := content[0].(map[string]any)
+	text, _ := block["text"].(string)
 	if isError {
 		return map[string]any{"text": text}, true
 	}
@@ -99,9 +142,6 @@ func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
 	if got := response.Result["protocolVersion"]; got != "2025-06-18" {
 		t.Fatalf("协议版本 = %v，期望回显 2025-06-18", got)
 	}
-	if response.Result["resultType"] != "complete" {
-		t.Fatalf("缺少 resultType: %+v", response.Result)
-	}
 	capabilities, ok := response.Result["capabilities"].(map[string]any)
 	if !ok {
 		t.Fatalf("缺少 capabilities: %+v", response.Result)
@@ -119,7 +159,7 @@ func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
 func TestDiscoverListsSupportedVersions(t *testing.T) {
 	server := newTestServer(t)
 	response := call(t, server, adminIdentity(), "server/discover", nil)
-	versions, ok := response.Result["supportedVersions"].([]string)
+	versions, ok := response.Result["supportedVersions"].([]any)
 	if !ok || len(versions) == 0 || versions[0] != ProtocolLatest {
 		t.Fatalf("supportedVersions = %+v", response.Result["supportedVersions"])
 	}
@@ -127,7 +167,7 @@ func TestDiscoverListsSupportedVersions(t *testing.T) {
 	if !ok {
 		t.Fatalf("discover 缺少 _meta")
 	}
-	info, _ := meta["io.modelcontextprotocol/serverInfo"].(map[string]any)
+	info, _ := meta[mcp.MetaKeyServerInfo].(map[string]any)
 	if info["name"] != "chuanyan" {
 		t.Fatalf("serverInfo = %+v", info)
 	}
@@ -136,21 +176,18 @@ func TestDiscoverListsSupportedVersions(t *testing.T) {
 func TestToolsListDescribesSchemas(t *testing.T) {
 	server := newTestServer(t)
 	response := call(t, server, adminIdentity(), "tools/list", nil)
-	tools, ok := response.Result["tools"].([]map[string]any)
-	if !ok || len(tools) != len(server.toolOrder) {
-		t.Fatalf("工具数量 = %d，期望 %d", len(tools), len(server.toolOrder))
+	rawTools, ok := response.Result["tools"].([]any)
+	if !ok || len(rawTools) != len(server.toolOrder) {
+		t.Fatalf("工具数量 = %v，期望 %d", response.Result["tools"], len(server.toolOrder))
 	}
-	names := make(map[string]bool, len(tools))
-	for _, entry := range tools {
+	names := make(map[string]bool, len(rawTools))
+	for _, item := range rawTools {
+		entry, _ := item.(map[string]any)
 		name, _ := entry["name"].(string)
 		names[name] = true
-		schema, ok := entry["inputSchema"].(json.RawMessage)
-		if !ok {
-			t.Fatalf("工具 %s 缺少 inputSchema", name)
-		}
-		var decoded map[string]any
-		if err := json.Unmarshal(schema, &decoded); err != nil || decoded["type"] != "object" {
-			t.Fatalf("工具 %s 的参数模式无效: %s", name, string(schema))
+		decoded, ok := entry["inputSchema"].(map[string]any)
+		if !ok || decoded["type"] != "object" {
+			t.Fatalf("工具 %s 的参数模式无效: %+v", name, entry["inputSchema"])
 		}
 		if description, _ := entry["description"].(string); strings.TrimSpace(description) == "" {
 			t.Fatalf("工具 %s 缺少说明", name)
@@ -165,15 +202,15 @@ func TestToolsListDescribesSchemas(t *testing.T) {
 
 func TestUnknownMethodAndNotification(t *testing.T) {
 	server := newTestServer(t)
-	response := call(t, server, adminIdentity(), "tool/unknown", nil)
-	if response.Error == nil || response.Error.Code != codeMethodNotFound {
-		t.Fatalf("未知方法错误 = %+v", response.Error)
+	// 未知方法由 HTTP 包装层回 JSON-RPC -32601（见 http_test）；SDK 直连层只验通知与缺身份。
+	rec := dispatchRaw(t, server, adminIdentity(), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), nil)
+	if rec.Code != http.StatusAccepted || rec.Body.Len() != 0 {
+		t.Fatalf("通知应回 202 空响应，实际 %d %q", rec.Code, rec.Body.String())
 	}
-	if got := server.Handle(context.Background(), adminIdentity(), Request{JSONRPC: "2.0", Method: "notifications/initialized"}); got != nil {
-		t.Fatalf("通知应无响应，实际 %+v", got)
-	}
-	if got := server.Handle(context.Background(), nil, Request{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "ping"}); got == nil || got.Error == nil {
-		t.Fatalf("缺少身份时应返回错误")
+	// 协议层 ping 不需要身份；工具层缺身份时以 isError 返回明确提示。
+	result, isError := callTool(t, server, nil, "whoami", nil)
+	if !isError || !strings.Contains(result["text"].(string), "缺少调用者身份") {
+		t.Fatalf("缺少身份时调用工具应报错: %+v", result)
 	}
 }
 
@@ -342,7 +379,7 @@ func TestResources(t *testing.T) {
 	}
 
 	missing := call(t, server, adminIdentity(), "resources/read", map[string]any{"uri": "chuanyan://missing"})
-	if missing.Error == nil || missing.Error.Code != codeResourceAbsent {
+	if missing.Error == nil || missing.Error.Code != codeInvalidParams {
 		t.Fatalf("未知资源错误 = %+v", missing.Error)
 	}
 

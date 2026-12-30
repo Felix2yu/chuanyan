@@ -121,8 +121,44 @@ func TestHTTPToolCall(t *testing.T) {
 	if response.Error != nil {
 		t.Fatalf("响应错误: %+v", response.Error)
 	}
-	if response.Result["isError"] != false {
-		t.Fatalf("工具调用 isError = %v", response.Result["isError"])
+	if isError, _ := response.Result["isError"].(bool); isError {
+		t.Fatalf("工具调用不应为 isError：%+v", response.Result)
+	}
+}
+
+func TestHTTPDiscoverCompat(t *testing.T) {
+	handler, _ := buildHTTPHandler(t)
+	// 旧版 2026-07-28 客户端只发协议版本头、不带 Mcp-Method 与完整 _meta。
+	rec := sendMCP(t, handler, `{"jsonrpc":"2.0","id":8,"method":"server/discover"}`,
+		map[string]string{"MCP-Protocol-Version": ProtocolLatest})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discover 状态码 = %d：%s", rec.Code, rec.Body.String())
+	}
+	var response Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if response.Error != nil {
+		t.Fatalf("discover 错误: %+v", response.Error)
+	}
+	versions, _ := response.Result["supportedVersions"].([]any)
+	if len(versions) == 0 || versions[0] != ProtocolLatest {
+		t.Fatalf("supportedVersions = %+v", response.Result["supportedVersions"])
+	}
+}
+
+func TestHTTPUnknownMethod(t *testing.T) {
+	handler, _ := buildHTTPHandler(t)
+	rec := sendMCP(t, handler, `{"jsonrpc":"2.0","id":9,"method":"tool/unknown"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("未知方法状态码 = %d：%s", rec.Code, rec.Body.String())
+	}
+	var response Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if response.Error == nil || response.Error.Code != codeMethodNotFound {
+		t.Fatalf("未知方法错误 = %+v", response.Error)
 	}
 }
 
@@ -132,6 +168,7 @@ func sendMCP(t *testing.T, handler http.Handler, body string, headers map[string
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "http://chuanyan.local/mcp", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
 	request.Header.Set("Authorization", "Bearer "+testAdminToken)
 	for key, value := range headers {
 		request.Header.Set(key, value)

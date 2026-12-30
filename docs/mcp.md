@@ -57,6 +57,8 @@ chuanyan mcp --url http://127.0.0.1:8090 --token tk_你的应用令牌
 
 支持 `2026-07-28`、`2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`：
 
+- 实现：官方 `github.com/modelcontextprotocol/go-sdk`（无状态 Streamable HTTP，对齐 `.github/docs/mcp-contract.md`）；HTTP 包装层保留原有 Origin 校验、Bearer 鉴权与身份注入，并对早期未带 `Mcp-Method`/`Mcp-Name` 或完整 `_meta` 三元组的 2026-07-28 客户端自动补齐。
+
 - 旧版握手 `initialize`：若客户端请求的版本在列表内则原样回显，否则回退到 `2025-11-25`。
 - 新版 `server/discover`：返回 `supportedVersions`、`capabilities`、`serverInfo` 与 `instructions`，供无会话客户端预先选择版本。
 - 结果统一带 `resultType: "complete"` 与 `_meta["io.modelcontextprotocol/serverInfo"]`；旧客户端忽略未知字段，新客户端可据此识别服务端。

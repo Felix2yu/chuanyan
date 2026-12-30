@@ -13,6 +13,7 @@ func mcpCall(t *testing.T, handler http.Handler, body, bearer string) *httptest.
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
