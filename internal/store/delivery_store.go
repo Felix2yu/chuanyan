@@ -208,13 +208,13 @@ func (s *Store) DeliveryMessageByID(ctx context.Context, id string) (*DeliveryMe
 	var (
 		result     DeliveryMessage
 		expiresAt  sql.NullInt64
-		tags       string
+		tags       []byte
 		click      sql.NullString
 		icon       sql.NullString
-		actions    string
+		actions    []byte
 		content    sql.NullString
-		attachment sql.NullString
-		bridgePath sql.NullString
+		attachment nullJSON
+		bridgePath nullJSON
 	)
 	err := row.Scan(&result.Message.ID, &result.Message.SequenceID, &result.Message.Event,
 		&result.Message.Time, &expiresAt, &result.Message.Title, &result.Message.Message,
@@ -230,24 +230,24 @@ func (s *Store) DeliveryMessageByID(ctx context.Context, id string) (*DeliveryMe
 	if expiresAt.Valid {
 		result.Message.Expires = expiresAt.Int64
 	}
-	if err := json.Unmarshal([]byte(tags), &result.Message.Tags); err != nil {
+	if err := json.Unmarshal(tags, &result.Message.Tags); err != nil {
 		return nil, fmt.Errorf("解析消息标签失败: %w", err)
 	}
-	if err := json.Unmarshal([]byte(actions), &result.Message.Actions); err != nil {
+	if err := json.Unmarshal(actions, &result.Message.Actions); err != nil {
 		return nil, fmt.Errorf("解析消息动作失败: %w", err)
 	}
 	result.Message.Click = click.String
 	result.Message.Icon = icon.String
 	result.Message.ContentType = content.String
-	if attachment.Valid && attachment.String != "" {
+	if attachment.Valid && len(attachment.Raw) > 0 {
 		var value model.Attachment
-		if err := json.Unmarshal([]byte(attachment.String), &value); err != nil {
+		if err := json.Unmarshal(attachment.Raw, &value); err != nil {
 			return nil, fmt.Errorf("解析消息附件失败: %w", err)
 		}
 		result.Message.Attachment = &value
 	}
-	if bridgePath.Valid && bridgePath.String != "" {
-		if err := json.Unmarshal([]byte(bridgePath.String), &result.BridgePath); err != nil {
+	if bridgePath.Valid && len(bridgePath.Raw) > 0 {
+		if err := json.Unmarshal(bridgePath.Raw, &result.BridgePath); err != nil {
 			return nil, fmt.Errorf("解析桥接路径失败: %w", err)
 		}
 	}

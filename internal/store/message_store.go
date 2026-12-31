@@ -262,12 +262,12 @@ func scanCurrentMessage(row rowScanner, topic string) (*CurrentMessage, error) {
 	var (
 		current     CurrentMessage
 		expiresAt   sql.NullInt64
-		tags        string
+		tags        []byte
 		click       sql.NullString
 		icon        sql.NullString
-		actions     string
+		actions     []byte
 		content     sql.NullString
-		attachment  sql.NullString
+		attachment  nullJSON
 		readAt      sql.NullInt64
 		pinned      int
 		kind        string
@@ -285,10 +285,10 @@ func scanCurrentMessage(row rowScanner, topic string) (*CurrentMessage, error) {
 	if expiresAt.Valid {
 		current.Message.Expires = expiresAt.Int64
 	}
-	if err := json.Unmarshal([]byte(tags), &current.Message.Tags); err != nil {
+	if err := json.Unmarshal(tags, &current.Message.Tags); err != nil {
 		return nil, fmt.Errorf("解析消息标签失败: %w", err)
 	}
-	if err := json.Unmarshal([]byte(actions), &current.Message.Actions); err != nil {
+	if err := json.Unmarshal(actions, &current.Message.Actions); err != nil {
 		return nil, fmt.Errorf("解析消息动作失败: %w", err)
 	}
 	current.Message.Click = click.String
@@ -296,9 +296,9 @@ func scanCurrentMessage(row rowScanner, topic string) (*CurrentMessage, error) {
 	current.Message.ContentType = content.String
 	current.Message.Kind = kind
 	current.Message.CorrelationID = correlation
-	if attachment.Valid && attachment.String != "" {
+	if attachment.Valid && len(attachment.Raw) > 0 {
 		var value model.Attachment
-		if err := json.Unmarshal([]byte(attachment.String), &value); err != nil {
+		if err := json.Unmarshal(attachment.Raw, &value); err != nil {
 			return nil, fmt.Errorf("解析消息附件失败: %w", err)
 		}
 		current.Message.Attachment = &value

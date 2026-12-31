@@ -684,7 +684,7 @@ func (s *Store) MessageDetailByID(ctx context.Context, id string, globalFallback
 	WHERE m.id = ? AND ms.deleted_at IS NULL`, id)
 	var (
 		detail     MessageDetail
-		bridgePath sql.NullString
+		bridgePath nullJSON
 	)
 	item, err := scanMessageItem(row, &detail.RetentionMode, &detail.RetentionSeconds,
 		&detail.BridgeDepth, &bridgePath, &detail.RootMessageID)
@@ -695,8 +695,8 @@ func (s *Store) MessageDetailByID(ctx context.Context, id string, globalFallback
 		return nil, err
 	}
 	detail.MessageListItem = *item
-	if bridgePath.Valid && bridgePath.String != "" {
-		if err := json.Unmarshal([]byte(bridgePath.String), &detail.BridgePath); err != nil {
+	if bridgePath.Valid && len(bridgePath.Raw) > 0 {
+		if err := json.Unmarshal(bridgePath.Raw, &detail.BridgePath); err != nil {
 			return nil, fmt.Errorf("解析桥接路径失败: %w", err)
 		}
 	}
@@ -727,12 +727,12 @@ func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 	var (
 		item        MessageListItem
 		expiresAt   sql.NullInt64
-		tags        string
+		tags        []byte
 		click       sql.NullString
 		icon        sql.NullString
-		actions     string
+		actions     []byte
 		content     sql.NullString
-		attachment  sql.NullString
+		attachment  nullJSON
 		readAt      sql.NullInt64
 		pinned      int
 		archived    int
@@ -755,10 +755,10 @@ func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 	if expiresAt.Valid {
 		item.Message.Expires = expiresAt.Int64
 	}
-	if err := json.Unmarshal([]byte(tags), &item.Message.Tags); err != nil {
+	if err := json.Unmarshal(tags, &item.Message.Tags); err != nil {
 		return nil, fmt.Errorf("解析消息标签失败: %w", err)
 	}
-	if err := json.Unmarshal([]byte(actions), &item.Message.Actions); err != nil {
+	if err := json.Unmarshal(actions, &item.Message.Actions); err != nil {
 		return nil, fmt.Errorf("解析消息动作失败: %w", err)
 	}
 	item.Message.Click = click.String
@@ -766,9 +766,9 @@ func scanMessageItem(row rowScanner, extra ...any) (*MessageListItem, error) {
 	item.Message.ContentType = content.String
 	item.Message.Kind = kind
 	item.Message.CorrelationID = correlation
-	if attachment.Valid && attachment.String != "" {
+	if attachment.Valid && len(attachment.Raw) > 0 {
 		var value model.Attachment
-		if err := json.Unmarshal([]byte(attachment.String), &value); err != nil {
+		if err := json.Unmarshal(attachment.Raw, &value); err != nil {
 			return nil, fmt.Errorf("解析消息附件失败: %w", err)
 		}
 		item.Message.Attachment = &value

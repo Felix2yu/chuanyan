@@ -219,7 +219,7 @@ func headersValue(headersEnc *string) any {
 func scanRule(row rowScanner) (*Rule, error) {
 	var (
 		rule       Rule
-		tags       string
+		tags       []byte
 		enabled    int
 		headers    bool
 		signingKey bool
@@ -232,7 +232,7 @@ func scanRule(row rowScanner) (*Rule, error) {
 	rule.Enabled = enabled == 1
 	rule.HasHeaders = headers
 	rule.HasSigningSecret = signingKey
-	if err := json.Unmarshal([]byte(tags), &rule.RequiredTags); err != nil {
+	if err := json.Unmarshal(tags, &rule.RequiredTags); err != nil {
 		return nil, fmt.Errorf("解析规则标签失败: %w", err)
 	}
 	return &rule, nil

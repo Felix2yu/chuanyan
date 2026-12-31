@@ -200,8 +200,8 @@ type rowScanner interface {
 func scanToken(row rowScanner) (*Token, error) {
 	var (
 		token       Token
-		permissions string
-		patterns    string
+		permissions []byte
+		patterns    []byte
 		isAdmin     int
 		lastUsed    sql.NullInt64
 		revokedAt   sql.NullInt64
@@ -209,10 +209,10 @@ func scanToken(row rowScanner) (*Token, error) {
 	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.TokenHash, &permissions, &patterns, &isAdmin, &token.CreatedAt, &lastUsed, &revokedAt); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal([]byte(permissions), &token.Permissions); err != nil {
+	if err := json.Unmarshal(permissions, &token.Permissions); err != nil {
 		return nil, fmt.Errorf("解析令牌权限失败: %w", err)
 	}
-	if err := json.Unmarshal([]byte(patterns), &token.TopicPatterns); err != nil {
+	if err := json.Unmarshal(patterns, &token.TopicPatterns); err != nil {
 		return nil, fmt.Errorf("解析令牌主题范围失败: %w", err)
 	}
 	token.IsAdmin = isAdmin == 1

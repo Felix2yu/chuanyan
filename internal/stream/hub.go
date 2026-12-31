@@ -13,12 +13,17 @@ type Hub struct {
 	buffer      int
 	nextID      int64
 	subscribers map[int64]*Subscriber
+
+	// pubMu 串行化 Publish 并保护复用的临时切片。
+	pubMu   sync.Mutex
+	targets []*Subscriber
+	dropped []int64
 }
 
 // NewHub 创建事件枢纽；buffer 为每个订阅者的有界缓冲长度。
 func NewHub(buffer int) *Hub {
 	if buffer <= 0 {
-		buffer = 64
+		buffer = 32
 	}
 	return &Hub{buffer: buffer, subscribers: make(map[int64]*Subscriber)}
 }
@@ -39,26 +44,29 @@ func (h *Hub) Subscribe(topics []string) *Subscriber {
 
 // Publish 以非阻塞方式分发事件；缓冲已满的订阅者会被断开，迫使客户端用 since 恢复。
 func (h *Hub) Publish(msg model.Message) {
+	h.pubMu.Lock()
+	defer h.pubMu.Unlock()
+	h.targets = h.targets[:0]
+	h.dropped = h.dropped[:0]
+
 	h.mu.RLock()
-	targets := make([]*Subscriber, 0, len(h.subscribers))
 	for _, sub := range h.subscribers {
 		if sub.matches(msg.Topic) {
-			targets = append(targets, sub)
+			h.targets = append(h.targets, sub)
 		}
 	}
 	h.mu.RUnlock()
 
-	var dropped []int64
-	for _, sub := range targets {
+	for _, sub := range h.targets {
 		if !sub.deliver(msg) {
-			dropped = append(dropped, sub.id)
+			h.dropped = append(h.dropped, sub.id)
 		}
 	}
-	if len(dropped) == 0 {
+	if len(h.dropped) == 0 {
 		return
 	}
 	h.mu.Lock()
-	for _, id := range dropped {
+	for _, id := range h.dropped {
 		delete(h.subscribers, id)
 	}
 	h.mu.Unlock()
