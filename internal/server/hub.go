@@ -215,16 +215,154 @@ type hubPublishRequest struct {
 }
 
 func (s *Server) hubAuthorize(w http.ResponseWriter, r *http.Request, permission, topic string) (*auth.Identity, bool) {
+	identity, ok := s.hubAuthed(w, r, permission)
+	if !ok {
+		return nil, false
+	}
+	if !identity.CanTopic(topic) {
+		writeError(w, http.StatusForbidden, "forbidden", "令牌不能访问该主题或缺少权限")
+		return nil, false
+	}
+	return identity, true
+}
+
+// hubAuthed 解析应用令牌并校验操作权限；不涉及具体主题时使用。
+func (s *Server) hubAuthed(w http.ResponseWriter, r *http.Request, permission string) (*auth.Identity, bool) {
 	identity, err := s.auth.AuthenticateRequest(r.Context(), r)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "需要有效的应用令牌")
 		return nil, false
 	}
-	if !identity.Can(permission) || !identity.CanTopic(topic) {
-		writeError(w, http.StatusForbidden, "forbidden", "令牌不能访问该主题或缺少权限")
+	if !identity.Can(permission) {
+		writeError(w, http.StatusForbidden, "forbidden", "令牌缺少所需权限")
 		return nil, false
 	}
 	return identity, true
+}
+
+// handleHubTopics 列出令牌主题范围内的主题，供消费端发现可订阅的主题。
+func (s *Server) handleHubTopics(w http.ResponseWriter, r *http.Request) {
+	identity, ok := s.hubAuthed(w, r, auth.PermissionSubscribe)
+	if !ok {
+		return
+	}
+	topics, err := s.store.ListTopics(r.Context(), s.cfg.RetentionSeconds)
+	if err != nil {
+		s.logger.Error("查询中枢主题列表失败", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "查询主题列表失败")
+		return
+	}
+	views := make([]topicView, 0, len(topics))
+	for _, topic := range topics {
+		if identity.CanTopic(topic.Name) {
+			views = append(views, toTopicView(topic))
+		}
+	}
+	w.Header().Set("X-Chuanyan-Protocol", hubProtocolVersion)
+	writeData(w, http.StatusOK, map[string]any{"topics": views})
+}
+
+// handleHubSearch 在令牌主题范围内搜索消息，按消息时间倒序返回。
+func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
+	identity, ok := s.hubAuthed(w, r, auth.PermissionSubscribe)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	topic := strings.TrimSpace(query.Get("topic"))
+	if topic != "" {
+		if !model.ValidTopicName(topic) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "主题名无效")
+			return
+		}
+		if !identity.CanTopic(topic) {
+			writeError(w, http.StatusForbidden, "forbidden", "令牌不能访问该主题或缺少权限")
+			return
+		}
+	}
+	keyword := strings.TrimSpace(query.Get("q"))
+	if len(keyword) > 200 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "搜索关键词不能超过 200 字节")
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 200 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "limit 必须在 1-200 之间")
+			return
+		}
+		limit = value
+	}
+	filter := store.MessageFilter{Topic: topic, Query: keyword, Limit: limit}
+	if !identity.IsAdmin {
+		names, err := s.store.TopicNames(r.Context())
+		if err != nil {
+			s.logger.Error("查询主题名失败", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询主题失败")
+			return
+		}
+		allowed := make([]string, 0, len(names))
+		for _, name := range names {
+			if identity.CanTopic(name) {
+				allowed = append(allowed, name)
+			}
+		}
+		filter.Topics = allowed
+	}
+	page, err := s.store.QueryMessages(r.Context(), filter)
+	if err != nil {
+		s.logger.Error("中枢搜索消息失败", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "搜索消息失败")
+		return
+	}
+	views := make([]messageView, 0, len(page.Items))
+	for _, item := range page.Items {
+		views = append(views, toMessageView(item))
+	}
+	w.Header().Set("X-Chuanyan-Protocol", hubProtocolVersion)
+	writeData(w, http.StatusOK, map[string]any{"messages": views})
+}
+
+// handleHubDeleteMessage 允许消费端令牌删除其主题范围内的消息。
+func (s *Server) handleHubDeleteMessage(w http.ResponseWriter, r *http.Request) {
+	topic, ok := hubTopic(w, r)
+	if !ok {
+		return
+	}
+	if _, ok := s.hubAuthorize(w, r, auth.PermissionSubscribe, topic); !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if !model.ValidMessageID(id) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "消息 ID 无效")
+		return
+	}
+	actualTopic, sequenceID, err := s.store.MessageTarget(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "消息不存在")
+			return
+		}
+		s.logger.Error("解析消息目标失败", "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "解析消息失败")
+		return
+	}
+	if actualTopic != topic {
+		writeError(w, http.StatusNotFound, "not_found", "消息不存在")
+		return
+	}
+	if _, err := s.message.DeleteMessage(r.Context(), topic, sequenceID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "消息不存在")
+			return
+		}
+		s.logger.Error("中枢删除消息失败", "topic", topic, "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "删除消息失败")
+		return
+	}
+	w.Header().Set("X-Chuanyan-Protocol", hubProtocolVersion)
+	writeData(w, http.StatusOK, map[string]any{"id": id, "deleted": true})
 }
 
 func hubTopic(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -314,7 +452,7 @@ func (s *Server) handleHubPublish(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, toMessageView(store.MessageListItem{Message: result}))
 }
 
-// handleHubMessages 返回 seq > after 的消息，按时间顺序，用于拉取与补拉。
+// handleHubMessages 返回 seq > after 且消息时间 >= since_time 的消息，按时间顺序，用于拉取与补拉。
 func (s *Server) handleHubMessages(w http.ResponseWriter, r *http.Request) {
 	topic, ok := hubTopic(w, r)
 	if !ok {
@@ -332,6 +470,17 @@ func (s *Server) handleHubMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		after = value
 	}
+	// since_time 是 Unix 秒级时间过滤（与 /events?since=<seq> 的序号语义不同）；
+	// 与 after 同时给出时取交集，便于按时间窗口补拉后再按序号续页。
+	sinceTime := int64(0)
+	if raw := strings.TrimSpace(r.URL.Query().Get("since_time")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "since_time 必须是非负整数")
+			return
+		}
+		sinceTime = value
+	}
 	limit := 0
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		value, err := strconv.Atoi(raw)
@@ -346,7 +495,7 @@ func (s *Server) handleHubMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "kind 无效")
 		return
 	}
-	items, err := s.store.HubMessages(r.Context(), topic, after, kind, limit)
+	items, err := s.store.HubMessages(r.Context(), topic, after, sinceTime, kind, limit)
 	if err != nil {
 		s.logger.Error("查询中枢消息失败", "topic", topic, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询消息失败")
@@ -508,7 +657,7 @@ func (s *Server) handleHubEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if replay {
-		items, err := s.store.HubMessages(r.Context(), topic, since, "", 1000)
+		items, err := s.store.HubMessages(r.Context(), topic, since, 0, "", 1000)
 		if err == nil {
 			for _, item := range items {
 				wire := item.Message.ForJSON()

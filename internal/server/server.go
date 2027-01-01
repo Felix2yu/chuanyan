@@ -135,8 +135,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/messages/batch", s.authed("", false, s.handleBatchMessages))
 	mux.HandleFunc("GET /api/v1/messages/export", s.authed("", true, s.handleExportMessages))
 	// 中枢面：应用令牌按 publish/subscribe 与主题模式访问。
+	mux.HandleFunc("GET /api/v1/hub/topics", s.handleHubTopics)
+	mux.HandleFunc("GET /api/v1/hub/messages", s.handleHubSearch)
 	mux.HandleFunc("POST /api/v1/hub/topics/{topic}/messages", s.handleHubPublish)
 	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/messages", s.handleHubMessages)
+	mux.HandleFunc("DELETE /api/v1/hub/topics/{topic}/messages/{id}", s.handleHubDeleteMessage)
 	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/state", s.handleHubStates)
 	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/state/{key}", s.handleHubState)
 	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/events", s.handleHubEvents)

@@ -237,7 +237,7 @@ Apprise 投递入口是「通知边」；应用之间传递消息与状态使用
 
 ### 10.1 认证
 
-- 应用令牌：`publish` 用于发布，`subscribe` 用于读取/订阅，主题必须匹配令牌模式。
+- 应用令牌：`publish` 用于发布，`subscribe` 用于读取/订阅/搜索/删除，主题必须匹配令牌模式。
 - 管理员令牌/会话同样可用。
 - 只接受 `Authorization: Bearer` 或 Basic；响应带 `X-Chuanyan-Protocol: 1`。
 
@@ -268,9 +268,12 @@ Content-Type: application/json
 
 ### 10.3 读取
 
-- `GET /api/v1/hub/topics/{topic}/messages?after=<seq>&limit=<1-1000>&kind=`：返回 `seq > after` 的消息（升序），`next` 为最后一条的 `seq`。中枢读取忽略「已读 / 归档」这类人看的收件箱状态。
+- `GET /api/v1/hub/topics`：列出令牌主题范围内已有消息的主题（需 `subscribe`），按最近消息时间倒序；管理员可见全部。响应 `{"topics": [{name, display_name, message_count, unread_count, last_message_at, …}]}`。
+- `GET /api/v1/hub/topics/{topic}/messages?after=<seq>&since_time=<unix秒>&limit=<1-1000>&kind=`：返回 `seq > after` 且（给出 `since_time` 时）消息时间 `time >= since_time` 的消息（升序），`next` 为最后一条的 `seq`。`since_time` 是秒级时间窗口，与 `/events?since=<seq>` 的序号语义不同；两者同时给出取交集，可用于按时间补拉后再按序号翻页。中枢读取忽略「已读 / 归档」这类人看的收件箱状态。
+- `GET /api/v1/hub/messages?q=<关键词>&topic=<主题>&limit=<1-200>`：在令牌主题范围内搜索消息（需 `subscribe`，指定 `topic` 时还须落在令牌模式内），按消息时间倒序返回 `{"messages": [...]}`；`limit` 默认 50。`q` 为空时返回范围内最新消息。
 - `GET /api/v1/hub/topics/{topic}/state/{key}`：返回状态槽位最新值；不存在或不是 `state` 时 404。
 - `GET /api/v1/hub/topics/{topic}/state`：返回该主题全部状态槽位的最新值（按槽位名排序），响应 `{"states": [...], "count": n}`。
+- `DELETE /api/v1/hub/topics/{topic}/messages/{id}`：消费端删除单条消息（需 `subscribe` 且主题在令牌模式内）；`id` 不属于该主题按 404 处理，接口幂等（重复删除仍 200）。删除同时广播 `message_delete` 控制事件。
 
 ### 10.4 订阅（SSE）
 

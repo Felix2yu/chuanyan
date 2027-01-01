@@ -539,12 +539,18 @@ func (s *Store) ExportMessages(ctx context.Context, filter MessageFilter, maxRow
 
 // HubMessages 返回某主题 seq > after 的消息（机器消费面），按 seq 升序。
 // 归档与已读属于人看的收件箱语义，中枢读取忽略它们。
-func (s *Store) HubMessages(ctx context.Context, topic string, after int64, kind string, limit int) ([]MessageListItem, error) {
+// HubMessages 返回 seq > after 且消息时间 >= sinceTime（>0 时生效）的消息，
+// 按序号升序，用于消费端拉取、按时间窗口补拉与翻页。
+func (s *Store) HubMessages(ctx context.Context, topic string, after, sinceTime int64, kind string, limit int) ([]MessageListItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
 	clauses := []string{"t.name = ?", "ms.deleted_at IS NULL", "m.event = ?", "m.seq > ?"}
 	args := []any{topic, model.EventMessage, after}
+	if sinceTime > 0 {
+		clauses = append(clauses, "m.time >= ?")
+		args = append(args, sinceTime)
+	}
 	if kind != "" {
 		clauses = append(clauses, "m.kind = ?")
 		args = append(args, kind)
