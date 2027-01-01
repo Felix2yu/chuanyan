@@ -9,6 +9,8 @@
 
 web/node_modules/
 web/dist/
+web/.svelte-kit/
+web/.svelte-check/
 
 /internal/static/dist/*
 !/internal/static/dist/.gitkeep

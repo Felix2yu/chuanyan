@@ -1,3 +1,5 @@
 dist/
 node_modules/
+.svelte-kit/
+.svelte-check/
 pnpm-lock.yaml

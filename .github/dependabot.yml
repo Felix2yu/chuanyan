@@ -1,6 +1,6 @@
 # Felix2yu 组织统一依赖更新配置 —— 模板来自 Felix2yu/.github/preset/dependabot.yml
 #
-# 本仓库差异：后端 Go + 前端 React/Vite（web/，pnpm）+ 自带工具链的 Dockerfile，
+# 本仓库差异：后端 Go + 前端 Svelte/SvelteKit（web/，pnpm）+ 自带工具链的 Dockerfile，
 # 因此 gomod / npm / docker / github-actions 四段齐全。
 # 升级时整份覆盖，不要在副本里手改 —— 否则下次同步会打架。
 # 设计理由与合并策略见 Felix2yu/.github/docs/dependabot.md
@@ -55,12 +55,11 @@ updates:
       npm-major:
         patterns: ["*"]
         update-types: ["major"]
-    # typescript 的 major 不提 PR：本仓库用 `tsc --noEmit` 做类型检查，
+    # typescript 的 major 不提 PR：本仓库用 `svelte-check`（底层 tsc）做类型检查，
     # 而 typescript@7 是原生（Go）编译器，与 6 的 tsc 行为不同（CLI 选项、
-    # 诊断输出都可能变），升级必须独立一次 PR 并在本地验证 tsc + vite build。
-    # eslint 系列同样锁定 major：React 插件对新 ESLint 大版本的 context API
-    # 变更常常是加载期硬失败，报错信息里看不出是版本问题。当前仓库尚未接入
-    # eslint，规则先留着，接入后即生效。
+    # 诊断输出都可能变），升级必须独立一次 PR 并在本地验证 svelte-check + vite build。
+    # eslint 系列同样锁定 major：eslint-plugin-svelte 对新 ESLint 大版本的 context API
+    # 变更常常是加载期硬失败，报错信息里看不出是版本问题。
     # 注意 packageManager（pnpm@11.22.0）由手工维护，不在 Dependabot 更新范围；
     # 改动它会让 --frozen-lockfile 因版本切换失败，须单独评估。
     ignore:

@@ -36,9 +36,9 @@ jobs:
       web-dir: web
       node-version-file: .nvmrc
       # lint 纳入 CI：本仓 `pnpm run lint` 已本地实测绿（prettier --check . && eslint .；
-      # 存量 23 个 warning 不阻断，正确性规则的 5 个 error 已真修）。
+      # 迁移 Svelte 5 后仅剩 2 个 prefer-svelte-reactivity warning，不阻断）。
       web-lint-command: pnpm run lint
-      # Vite 直接输出到 internal/static/dist；这里只补回被 emptyOutDir
+      # adapter-static 直接输出到 internal/static/dist；这里只补回被清空
       # 删除的 go:embed 占位文件，保证 go test/vet 能编译。
       frontend-stage-command: bash scripts/build.sh --stage-only
       codecov-flag-go: backend

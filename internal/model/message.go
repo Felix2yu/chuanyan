@@ -76,11 +76,11 @@ type Action struct {
 type Message struct {
 	ID string `json:"id"`
 	// Seq 是内部自增序号，仅用于中枢订阅续传与消费滞后统计。
-	Seq           int64       `json:"seq,omitempty"`
-	SequenceID    string      `json:"sequence_id,omitempty"`
-	Time          int64       `json:"time"`
-	Expires       int64       `json:"expires,omitempty"`
-	Event         string      `json:"event"`
+	Seq        int64  `json:"seq,omitempty"`
+	SequenceID string `json:"sequence_id,omitempty"`
+	Time       int64  `json:"time"`
+	Expires    int64  `json:"expires,omitempty"`
+	Event      string `json:"event"`
 	// State 只在 EventUpdate 中携带，说明这次变更的是哪个标志。
 	State         string      `json:"state,omitempty"`
 	Topic         string      `json:"topic"`

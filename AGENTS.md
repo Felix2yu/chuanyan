@@ -6,13 +6,13 @@
 ## 项目概览
 
 传言（chuanyan）是单用户个人通知与消息桥梁：`chuanyan://` / `chuanyans://` 投递入口、
-Web 管理界面、保留清理与转发。Go 1.27 单二进制内嵌 React 前端，SQLite（modernc.org/sqlite，无 CGO）。
+Web 管理界面、保留清理与转发。Go 1.27 单二进制内嵌 Svelte 前端，SQLite（modernc.org/sqlite，无 CGO）。
 
 ## 目录
 
 - `cmd/chuanyan/`：唯一 main 包；版本变量由 CI 注入，必须保持被引用
 - `internal/`：API、存储、静默路由与 MCP 等业务包；`internal/static/dist` 是 `//go:embed all:dist` 的前端产物目录
-- `web/`：React 19 + Vite + TypeScript + Tailwind v4 前端工程
+- `web/`：Svelte 5（SvelteKit 3 + adapter-static，纯 SPA）+ TypeScript 前端工程
 - `scripts/build.sh`：唯一构建实现；`interop/` 与 `scripts/hub-e2e.sh` 是互操作测试
 - `docs/protocol.md`：投递协议字段矩阵与响应契约，改协议必须同步维护
 
