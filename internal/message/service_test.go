@@ -44,7 +44,8 @@ func (p *countingPublisher) Publish(model.Message) {
 	p.count++
 }
 
-func TestBulkStateChangesBroadcastOnce(t *testing.T) {	dir := t.TempDir()
+func TestBulkStateChangesBroadcastOnce(t *testing.T) {
+	dir := t.TempDir()
 	st, err := store.Open(context.Background(), filepath.Join(dir, "chuanyan.db"))
 	if err != nil {
 		t.Fatalf("打开数据库失败: %v", err)
