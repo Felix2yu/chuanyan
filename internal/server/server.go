@@ -143,6 +143,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/state", s.handleHubStates)
 	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/state/{key}", s.handleHubState)
 	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/events", s.handleHubEvents)
+	mux.HandleFunc("GET /api/v1/hub/topics/{topic}/wait", s.handleHubTopicWait)
+	mux.HandleFunc("GET /api/v1/hub/events", s.handleHubStream)
 	mux.HandleFunc("GET /api/v1/hub/stats", s.authed("", true, s.handleHubStats))
 	mux.HandleFunc("GET /api/v1/hub/apps", s.authed("", true, s.handleHubApps))
 	mux.HandleFunc("DELETE /api/v1/messages/{id}", s.authed("", true, s.handleDeleteMessageAdmin))

@@ -269,7 +269,7 @@ Content-Type: application/json
 ### 10.3 读取
 
 - `GET /api/v1/hub/topics`：列出令牌主题范围内已有消息的主题（需 `subscribe`），按最近消息时间倒序；管理员可见全部。响应 `{"topics": [{name, display_name, message_count, unread_count, last_message_at, …}]}`。
-- `GET /api/v1/hub/topics/{topic}/messages?after=<seq>&since_time=<unix秒>&limit=<1-1000>&kind=`：返回 `seq > after` 且（给出 `since_time` 时）消息时间 `time >= since_time` 的消息（升序），`next` 为最后一条的 `seq`。`since_time` 是秒级时间窗口，与 `/events?since=<seq>` 的序号语义不同；两者同时给出取交集，可用于按时间补拉后再按序号翻页。中枢读取忽略「已读 / 归档」这类人看的收件箱状态。
+- `GET /api/v1/hub/topics/{topic}/messages?after=<seq>&since_time=<unix秒>&limit=<1-1000>&kind=`：返回 `seq > after` 且（给出 `since_time` 时）消息时间 `time >= since_time` 的消息（升序），`next` 为最后一条的 `seq`，`server_time` 为响应生成时的服务端 Unix 秒（消费端用它推进游标，避免本机时钟偏快跳过消息）。`since_time` 是秒级时间窗口，与 `/events?since=<seq>` 的序号语义不同；两者同时给出取交集，可用于按时间补拉后再按序号翻页。中枢读取忽略「已读 / 归档」这类人看的收件箱状态。
 - `GET /api/v1/hub/messages?q=<关键词>&topic=<主题>&limit=<1-200>`：在令牌主题范围内搜索消息（需 `subscribe`，指定 `topic` 时还须落在令牌模式内），按消息时间倒序返回 `{"messages": [...]}`；`limit` 默认 50。`q` 为空时返回范围内最新消息。
 - `GET /api/v1/hub/topics/{topic}/state/{key}`：返回状态槽位最新值；不存在或不是 `state` 时 404。
 - `GET /api/v1/hub/topics/{topic}/state`：返回该主题全部状态槽位的最新值（按槽位名排序），响应 `{"states": [...], "count": n}`。
@@ -283,11 +283,25 @@ Authorization: Bearer tk_xxx
 Last-Event-ID: <message-id>
 ```
 
+- 连接建立后先收到一帧 `event: open`，`data:` 为 `{"protocol":1,"server_time":<unix秒>}`：服务端时间供客户端校准本地时钟。
 - **默认只推实时**；`since=0` 才从最早回放，`since=<seq>` 回放该序号之后。带 `Last-Event-ID` 时按该消息的 seq 续传。
+- 单次回放最多 1000 条。若回放打满上限且后面仍有缺口，服务端在回放末尾补一帧 `event: message`、`data:` 为 `{"event":"replay_limited","next_seq":<最后一条的seq>,"limit":1000}`（没有 `id:` 与 `seq`，不推进消费进度）；客户端必须改用 `/messages?after=<next_seq>` 分页把剩余缺口补齐，不能把回放到此为止当成已追平。
 - 每条事件的 `id:` 是消息 ID，`event: message`，`data:` 是消息 JSON（含内部 `seq`，供客户端计算滞后与续传）。
 - 语义为至少一次：订阅建立与回放之间存在极小窗口可能重复，客户端应按消息 ID 去重。
 - 服务端 30 秒心跳（`keepalive` 注释行）。慢消费者会被断开，依赖 `Last-Event-ID` 重连补齐。
 - 参考实现：`apprise-go` 的 `hub` 包（`Client.Subscribe` 自动带 `Last-Event-ID` 重连并按 ID 去重）。
+
+#### 跨主题聚合订阅
+
+```http
+GET /api/v1/hub/events?topics=alerts,deploys
+Authorization: Bearer tk_xxx
+```
+
+- 一条 SSE 连接同时订阅多个主题（逗号分隔，去重后 1–64 个）；每个主题都必须落在令牌主题范围内，否则整条请求返回 403；缺 `topics`、主题名不合法或超过上限返回 400。
+- `event: open` 的 `data:` 为 `{"protocol":1,"server_time":<unix秒>,"topics":[...]}`，`topics` 是实际生效的覆盖范围。
+- **只推实时，不支持 `since` / `Last-Event-ID` 回放**：各主题的 `seq` 彼此独立，回放与补拉请用单主题 `/events` 或 `/messages` 分页。
+- 帧格式与单主题流一致：普通消息带 `id:`（消息 ID）与 `seq`，控制事件不带；30 秒 `keepalive` 心跳；慢消费者被断开后由客户端重连并补拉。聚合连接不计入单主题消费滞后统计（`/api/v1/hub/stats` 的 `lag`）。
 
 #### 控制事件
 
@@ -309,20 +323,34 @@ Last-Event-ID: <message-id>
 - 控制事件不进 `/messages` 历史（该接口只返回 `event=message`）。断线期间错过的状态变更，
   靠重新读取消息的 `read` / `read_at` / `pinned` / `archived` 字段对齐。
 
-### 10.5 状态保留
+### 10.5 有界长轮询（wait）
+
+```http
+GET /api/v1/hub/topics/{topic}/wait?since_time=<unix秒>&timeout=<秒>
+Authorization: Bearer tk_xxx
+```
+
+- 面向没有 APNs 的后台客户端做低延迟唤醒：`since_time` 之后已有消息就立即返回，没有就挂起，直到新消息到达或超时。需要 `subscribe` 权限且主题在令牌范围内（否则 403）。
+- `since_time` 语义与 `/messages` 相同（Unix 秒，按 `time >= since_time` 过滤）；`timeout` 默认 25 秒、范围 1–30 秒，越界或非法返回 400。上限刻意压短：客户端是在后台系统唤醒的时间片里消费结果的，单个请求不能挂太久。
+- 有消息时响应与 `GET /messages?since_time=…` 同形：`{"messages":[...],"next":<最后一条 seq>,"server_time":<unix秒>}`，单次最多 100 条。
+- 超时返回 `200`：`{"messages":[],"next":0,"server_time":<unix秒>}`；客户端收到后照常再用 `/messages` 补拉一次，再按新游标发起下一跳。
+- 唤醒条件只看「普通消息且 `time > since_time`」（秒级严格大于）：与游标落在同一秒的消息不会唤醒长轮询，由下一跳或超时后的常规补拉覆盖；控制事件（已读、删除等）也不唤醒。服务端先注册订阅再检查存量消息，避免检查与订阅之间漏掉唤醒。
+- 等待期间计入主题订阅连接数（`/stats` 的 `subscribers`），不计入 `lag`。语义是提醒而非投递保证：唤醒后消息内容仍以 `/messages` 为准，客户端按消息 ID 去重。
+
+### 10.6 状态保留
 
 - `state` 消息的 `sequence_id` 等于状态键；最新值不设到期时间，常驻。
 - 被覆盖的历史修订按主题保留策略回收；主题为永久保留时历史也保留。
 - 删除/归档状态槽位与普通消息一致（管理端操作）。
 
-### 10.6 统计与注册表（管理员）
+### 10.7 统计与注册表（管理员）
 
 - `GET /api/v1/hub/stats`：每个主题的当前消息数、未读数、订阅连接数、最新 `seq`、最落后订阅的已送达 `seq` 与滞后（`lag = last_seq - delivered_seq`）、最近 1 小时/24 小时发布量；以及全局订阅数。
 - `GET /api/v1/hub/apps`：从令牌与主题约定推导的应用注册表——令牌名、权限、主题模式、匹配到的主题、发布条数、最近发布时间、是否已撤销。
 
 限流按「令牌 + 主题」计：一个应用刷某个主题不会拖慢它对其它主题的发布。
 
-### 10.7 命令 / 回执模式
+### 10.8 命令 / 回执模式
 
 命令与回执不需要新存储，用主题 + 关联 ID 表达：
 

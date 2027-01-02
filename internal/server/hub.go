@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,20 @@ import (
 // 避免把「应用间通信」塞进为文本通知设计的契约。
 
 const hubProtocolVersion = "1"
+
+const (
+	// hubReplayLimit 是 SSE 单次回放的上限；回放达到上限且仍有缺口时补一条
+	// replay_limited 提示，客户端据此改用 /messages 分页补齐。
+	hubReplayLimit = 1000
+	// hubStreamTopicsLimit 是聚合订阅（/api/v1/hub/events）单条连接的主题上限。
+	hubStreamTopicsLimit = 64
+	// hubWaitDefaultTimeout / hubWaitMaxTimeout 是有界长轮询（/wait）的默认与最大等待秒数。
+	// 上限刻意压得短：客户端是在后台系统唤醒的时间片里消费结果的，单个请求不能挂太久。
+	hubWaitDefaultTimeout = 25
+	hubWaitMaxTimeout     = 30
+	// hubWaitReturnLimit 是 /wait 被唤醒时一次最多带回的消息条数。
+	hubWaitReturnLimit = 100
+)
 
 // hubProgress 记录每个主题各订阅连接最后送达的序号，用于估算消费滞后。
 type hubProgress struct {
@@ -508,7 +523,99 @@ func (s *Server) handleHubMessages(w http.ResponseWriter, r *http.Request) {
 		next = item.Seq
 	}
 	w.Header().Set("X-Chuanyan-Protocol", hubProtocolVersion)
-	writeData(w, http.StatusOK, map[string]any{"messages": views, "next": next})
+	// server_time 让消费端用服务端时钟推进游标，避免设备时钟偏快时把新消息跳过。
+	writeData(w, http.StatusOK, map[string]any{"messages": views, "next": next, "server_time": time.Now().Unix()})
+}
+
+// handleHubTopicWait 是有界长轮询：`since_time` 之后没有新消息就挂起，有新消息立即返回，
+// 最多等 timeout 秒（默认 25、上限 30）。返回结构与 /messages 一致；超时返回空 messages，
+// 同时带上 server_time，客户端据此推进游标或直接重发下一跳。
+//
+// 触发条件是「存在 time > since_time 的消息」：time 只有秒级精度，与游标同秒到达的消息
+// 不会被它唤醒（要避免游标卡在同秒时反复立刻返回造成空转），由客户端下一次常规补拉覆盖。
+func (s *Server) handleHubTopicWait(w http.ResponseWriter, r *http.Request) {
+	topic, ok := hubTopic(w, r)
+	if !ok {
+		return
+	}
+	if _, ok := s.hubAuthorize(w, r, auth.PermissionSubscribe, topic); !ok {
+		return
+	}
+	sinceTime := int64(0)
+	if raw := strings.TrimSpace(r.URL.Query().Get("since_time")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "since_time 必须是非负整数")
+			return
+		}
+		sinceTime = value
+	}
+	timeout := hubWaitDefaultTimeout
+	if raw := strings.TrimSpace(r.URL.Query().Get("timeout")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > hubWaitMaxTimeout {
+			writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("timeout 必须在 1-%d 之间", hubWaitMaxTimeout))
+			return
+		}
+		timeout = value
+	}
+
+	// 先订阅再检查，避免“检查完到订阅之间”到达的消息漏掉唤醒。
+	sub := s.hub.Subscribe([]string{topic})
+	defer sub.Close()
+	ready := s.hubHasMessageAfter(r.Context(), topic, sinceTime)
+	if !ready {
+		timer := time.NewTimer(time.Duration(timeout) * time.Second)
+		defer timer.Stop()
+	waitLoop:
+		for {
+			select {
+			case msg, open := <-sub.Messages():
+				if !open {
+					break waitLoop
+				}
+				// 只有秒级时间严格晚于游标的普通消息才唤醒；控制事件不携带可补拉的内容。
+				if msg.Event == model.EventMessage && msg.Time > sinceTime {
+					ready = true
+					break waitLoop
+				}
+			case <-timer.C:
+				break waitLoop
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
+
+	w.Header().Set("X-Chuanyan-Protocol", hubProtocolVersion)
+	if !ready {
+		writeData(w, http.StatusOK, map[string]any{
+			"messages":    []messageView{},
+			"next":        int64(0),
+			"server_time": time.Now().Unix(),
+		})
+		return
+	}
+	items, err := s.store.HubMessages(r.Context(), topic, 0, sinceTime, "", hubWaitReturnLimit)
+	if err != nil {
+		s.logger.Error("长轮询查询中枢消息失败", "topic", topic, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "查询消息失败")
+		return
+	}
+	views := make([]messageView, 0, len(items))
+	next := int64(0)
+	for _, item := range items {
+		views = append(views, toMessageView(item))
+		next = item.Seq
+	}
+	writeData(w, http.StatusOK, map[string]any{"messages": views, "next": next, "server_time": time.Now().Unix()})
+}
+
+// hubHasMessageAfter 判断主题是否已有 time 严格晚于 sinceTime 秒的消息。
+// 复用 HubMessages 的 sinceTime 过滤（>=），传 sinceTime+1 即 > sinceTime。
+func (s *Server) hubHasMessageAfter(ctx context.Context, topic string, sinceTime int64) bool {
+	items, err := s.store.HubMessages(ctx, topic, 0, sinceTime+1, "", 1)
+	return err == nil && len(items) > 0
 }
 
 // handleHubStates 返回主题下全部状态槽位的最新值。
@@ -633,7 +740,7 @@ func (s *Server) handleHubEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	refreshDeadline()
 	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprint(w, "event: open\ndata: {\"protocol\":1}\n\n")
+	_, _ = fmt.Fprintf(w, "event: open\ndata: {\"protocol\":1,\"server_time\":%d}\n\n", time.Now().Unix())
 	flusher.Flush()
 
 	writeMessage := func(payload any, id string, seq int64) bool {
@@ -657,13 +764,30 @@ func (s *Server) handleHubEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if replay {
-		items, err := s.store.HubMessages(r.Context(), topic, since, 0, "", 1000)
+		items, err := s.store.HubMessages(r.Context(), topic, since, 0, "", hubReplayLimit)
 		if err == nil {
 			for _, item := range items {
 				wire := item.Message.ForJSON()
 				wire.Seq = item.Seq
 				if !writeMessage(wire, item.Message.ID, item.Seq) {
 					return
+				}
+			}
+			// 回放达到上限时再探一条：还有缺口就显式提示，避免客户端把
+			// “回放到此为止”误当成已经追平。
+			if len(items) == hubReplayLimit {
+				lastSeq := items[len(items)-1].Seq
+				more, moreErr := s.store.HubMessages(r.Context(), topic, lastSeq, 0, "", 1)
+				if moreErr == nil && len(more) > 0 {
+					notice := map[string]any{
+						"event":    "replay_limited",
+						"next_seq": lastSeq,
+						"limit":    hubReplayLimit,
+					}
+					// 没有 id / seq：它不是可续传消息，不推进消费进度。
+					if !writeMessage(notice, "", 0) {
+						return
+					}
 				}
 			}
 		}
@@ -689,6 +813,123 @@ func (s *Server) handleHubEvents(w http.ResponseWriter, r *http.Request) {
 			if msg.IsControl() {
 				// 控制事件没有中枢序号（它是广播，不是可续传的消息），不能推进消费进度。
 				if !writeMessage(msg.ForJSON(), "", 0) {
+					return
+				}
+			}
+		case <-ticker.C:
+			refreshDeadline()
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+// handleHubStream 提供跨主题聚合订阅：一条 SSE 连接覆盖多个主题，只推实时事件。
+// 不提供按 since 回放——各主题的序号彼此独立，回放与补拉请走单主题 /events 或 /messages 分页。
+func (s *Server) handleHubStream(w http.ResponseWriter, r *http.Request) {
+	identity, ok := s.hubAuthed(w, r, auth.PermissionSubscribe)
+	if !ok {
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("topics"))
+	if raw == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "topics 至少需要一个主题")
+		return
+	}
+	topics := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		if !model.ValidTopicName(name) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "主题名无效")
+			return
+		}
+		if !identity.CanTopic(name) {
+			writeError(w, http.StatusForbidden, "forbidden", "令牌不能访问该主题或缺少权限")
+			return
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		topics = append(topics, name)
+	}
+	if len(topics) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "topics 至少需要一个主题")
+		return
+	}
+	if len(topics) > hubStreamTopicsLimit {
+		writeError(w, http.StatusBadRequest, "invalid_request", "topics 主题数超过上限")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "internal_error", "当前连接不支持流式响应")
+		return
+	}
+
+	sub := s.hub.Subscribe(topics)
+	defer sub.Close()
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Chuanyan-Protocol", hubProtocolVersion)
+	controller := http.NewResponseController(w)
+	refreshDeadline := func() {
+		_ = controller.SetWriteDeadline(time.Now().Add(35 * time.Second))
+	}
+	refreshDeadline()
+	w.WriteHeader(http.StatusOK)
+	// open 帧带上覆盖范围与服务端时间：客户端据此知道这条流管哪些主题并校准本机时钟。
+	openData, _ := json.Marshal(map[string]any{
+		"protocol":    1,
+		"server_time": time.Now().Unix(),
+		"topics":      topics,
+	})
+	_, _ = fmt.Fprintf(w, "event: open\ndata: %s\n\n", openData)
+	flusher.Flush()
+
+	writeMessage := func(payload any, id string) bool {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return true
+		}
+		refreshDeadline()
+		if id != "" {
+			if _, err := fmt.Fprintf(w, "id: %s\nevent: message\ndata: %s\n\n", id, data); err != nil {
+				return false
+			}
+		} else if _, err := fmt.Fprintf(w, "event: message\ndata: %s\n\n", data); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case msg, ok := <-sub.Messages():
+			if !ok {
+				return
+			}
+			if msg.Event == model.EventMessage {
+				if !writeMessage(msg.ForJSON(), msg.ID) {
+					return
+				}
+				continue
+			}
+			if msg.IsControl() {
+				if !writeMessage(msg.ForJSON(), "") {
 					return
 				}
 			}
